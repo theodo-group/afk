@@ -43,6 +43,7 @@ import {
   toRunStarted,
 } from "./GcpRunPlan.ts"
 import { resolveRunByIdPrefix } from "../../services/RunIdPrefix.ts"
+import { buildResumeScript } from "./GcpStartupScript.ts"
 
 export const GcpComputeLive = Layer.effect(
   Compute,
@@ -307,18 +308,29 @@ export const GcpComputeLive = Layer.effect(
           // Give up probing and let the interactive ssh show the real error.
         })
 
-        // Resume a retained primitive (start the stopped instance; `gcloud
-        // compute ssh` then retries until sshd is back), and re-park it when the
-        // session ends so "stopped" stays the retained Run's only resting state.
+        // Resume a retained primitive (start the stopped instance, then wait for
+        // sshd like a live Run), and re-park it when the session ends so
+        // "stopped" stays the retained Run's only resting state.
         const repark = gce
           .stopInstance(project, zone, instanceName)
           .pipe(Effect.catchAll(() => Effect.void))
         if (resumable) {
+          const attacherUid = yield* auth.osLoginUid
+          yield* gce.setStartupScript(
+            project,
+            zone,
+            instanceName,
+            buildResumeScript({
+              runId: run.runId,
+              attacherUid: Option.getOrUndefined(attacherUid),
+            }),
+          )
           yield* gce.startInstance(project, zone, instanceName)
         }
 
         // Plain `docker`, never `sudo`: the startup script hands the socket to
-        // the Owner's OS Login uid, so a developer holding only
+        // the Owner's OS Login uid (the resume script, to the attacher's), so a
+        // developer holding only
         // `roles/compute.osLogin` can attach (see GcpStartupScript).
 
         // Locate the service container by its compose service label (name
@@ -378,7 +390,7 @@ export const GcpComputeLive = Layer.effect(
           )
         }
 
-        if (live) yield* waitForSshd
+        yield* waitForSshd
 
         const dropIn = opts.host
           ? ssh("bash -l")

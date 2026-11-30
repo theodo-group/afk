@@ -249,3 +249,33 @@ export const buildStartupScript = (input: GcpStartupScriptInput): string => {
     "",
   ].join("\n")
 }
+
+/**
+ * The startup-script `afk attach` swaps in before resuming a retained Run. GCE
+ * runs the `startup-script` metadata on every boot, and the launch script would
+ * re-run the workload: its `docker run --name` collides with the exited
+ * container, so the script reads the Run as finished and self-stops the
+ * instance under the developer's shell. Swapping the metadata from the CLI
+ * covers instances launched before this fix too.
+ *
+ * Resume only re-grants the Docker socket, which systemd re-creates root-owned
+ * at boot, and hands over `run.env` as the Run wrote it: the docker client
+ * reads the post-mortem shell's `--env-file` as the attacher, and the file is
+ * root-only. The grants go to whoever attaches, not the Owner, so a teammate
+ * can resume someone else's Run; holding the Docker socket is already root on
+ * the VM, so owning the env file widens nothing.
+ */
+export const buildResumeScript = (input: {
+  readonly runId: string
+  readonly attacherUid?: string
+}): string =>
+  [
+    "#!/bin/bash",
+    "set -uo pipefail",
+    `echo "afk-startup: resume retained run ${input.runId}"`,
+    renderDockerSocketGrant(input.attacherUid),
+    input.attacherUid === undefined
+      ? ""
+      : `chown ${shellQuote(input.attacherUid)} ${shellQuote(`${VM_AFK_DIR}/run.env`)} || true`,
+    "",
+  ].join("\n")
