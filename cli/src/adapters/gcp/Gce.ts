@@ -117,6 +117,12 @@ export class Gce extends Context.Tag("Gce")<
       zone: string,
       name: string,
     ) => Effect.Effect<void, GcpError>
+    readonly setStartupScript: (
+      project: string,
+      zone: string,
+      name: string,
+      script: string,
+    ) => Effect.Effect<void, GcpError>
     readonly stopInstance: (
       project: string,
       zone: string,
@@ -308,6 +314,33 @@ export const GceLive = Layer.effect(
         `--zone=${zone}`,
       ])
 
+    const setStartupScript = (
+      project: string,
+      zone: string,
+      name: string,
+      script: string,
+    ) =>
+      Effect.try({
+        try: () => writeStartupScript(script),
+        catch: (cause) =>
+          new GcpError({
+            operation: "compute:instances:add-metadata",
+            message: `failed to stage startup-script tempfile: ${cause}`,
+          }),
+      }).pipe(
+        Effect.flatMap((path) =>
+          gcloud.run("compute:instances:add-metadata", [
+            "compute",
+            "instances",
+            "add-metadata",
+            name,
+            `--project=${project}`,
+            `--zone=${zone}`,
+            `--metadata-from-file=startup-script=${path}`,
+          ]),
+        ),
+      )
+
     // Stop a running instance and wait for the operation to settle. Required
     // before snapshotting its boot disk: GCE rejects `images create` while the
     // disk is attached to a RUNNING instance (and `--force` is unsafe because
@@ -394,6 +427,7 @@ export const GceLive = Layer.effect(
       describeInstance,
       deleteInstance,
       startInstance,
+      setStartupScript,
       stopInstance,
       createImage,
       listImages,
