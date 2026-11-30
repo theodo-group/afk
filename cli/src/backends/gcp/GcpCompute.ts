@@ -308,29 +308,8 @@ export const GcpComputeLive = Layer.effect(
           // Give up probing and let the interactive ssh show the real error.
         })
 
-        // Resume a retained primitive (start the stopped instance, then wait for
-        // sshd like a live Run), and re-park it when the session ends so
-        // "stopped" stays the retained Run's only resting state.
-        const repark = gce
-          .stopInstance(project, zone, instanceName)
-          .pipe(Effect.catchAll(() => Effect.void))
-        if (resumable) {
-          const attacherUid = yield* auth.osLoginUid
-          yield* gce.setStartupScript(
-            project,
-            zone,
-            instanceName,
-            buildResumeScript({
-              runId: run.runId,
-              attacherUid: Option.getOrUndefined(attacherUid),
-            }),
-          )
-          yield* gce.startInstance(project, zone, instanceName)
-        }
-
         // Plain `docker`, never `sudo`: the startup script hands the socket to
-        // the Owner's OS Login uid (the resume script, to the attacher's), so a
-        // developer holding only
+        // the Owner's OS Login uid, so a developer holding only
         // `roles/compute.osLogin` can attach (see GcpStartupScript).
 
         // Locate the service container by its compose service label (name
@@ -390,13 +369,44 @@ export const GcpComputeLive = Layer.effect(
           )
         }
 
-        yield* waitForSshd
-
         const dropIn = opts.host
           ? ssh("bash -l")
           : ssh(live ? liveCmd(service) : postMortemCmd(service))
+        const session = Effect.zipRight(waitForSshd, dropIn)
+        if (!resumable) return yield* session
 
-        yield* resumable ? dropIn.pipe(Effect.ensuring(repark)) : dropIn
+        // Only the Owner resumes: the resume script hands the socket and the
+        // env file to the Owner's OS Login uid, as the launch script did, and
+        // the uid it can resolve is the caller's.
+        const caller = yield* auth.callerAccount
+        if (sanitizeLabel(caller) !== run.owner) {
+          return yield* Effect.fail(
+            new UserError({
+              message: `Run ${runId} belongs to ${run.owner}: only its Owner can resume it.`,
+              hint: "Ask the Owner to run `afk attach` and push what you need.",
+            }),
+          )
+        }
+        const ownerUid = yield* auth.osLoginUid
+        yield* gce.setStartupScript(
+          project,
+          zone,
+          instanceName,
+          buildResumeScript({
+            runId: run.runId,
+            ownerUid: Option.getOrUndefined(ownerUid),
+          }),
+        )
+
+        // Resume a retained primitive, and re-park it however the session ends
+        // — an interrupt during the boot or the sshd wait included — so
+        // "stopped" stays the retained Run's only resting state.
+        const repark = gce
+          .stopInstance(project, zone, instanceName)
+          .pipe(Effect.catchAll(() => Effect.void))
+        yield* gce
+          .startInstance(project, zone, instanceName)
+          .pipe(Effect.zipRight(session), Effect.ensuring(repark))
       })
 
     const callerPrincipal = Effect.gen(function* () {

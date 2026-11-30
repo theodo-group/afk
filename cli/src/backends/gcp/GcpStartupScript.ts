@@ -74,7 +74,7 @@ const DOCKER_SOCKET_WAIT_TRIES = 30
  * `SocketGroup=docker`), not dockerd, so a `daemon.json` group would be ignored
  * — and re-creating the socket would take the workload's containers down with
  * it. Re-owning the live socket avoids that; nothing restarts docker.socket for
- * the rest of the Run, and a retained Run's resume re-runs this script.
+ * the rest of the Run, and a retained Run's resume script grants it again.
  *
  * Runs before the image pull, which on a cold Golden Image takes minutes: the
  * socket is systemd-activated and already there, so waiting for the pull would
@@ -260,22 +260,21 @@ export const buildStartupScript = (input: GcpStartupScriptInput): string => {
  *
  * Resume only re-grants the Docker socket, which systemd re-creates root-owned
  * at boot, and hands over `run.env` as the Run wrote it: the docker client
- * reads the post-mortem shell's `--env-file` as the attacher, and the file is
- * root-only. The grants go to whoever attaches, not the Owner, so a teammate
- * can resume someone else's Run; holding the Docker socket is already root on
- * the VM, so owning the env file widens nothing.
+ * reads the post-mortem shell's `--env-file` as the Owner, and the file is
+ * root-only. Holding the Docker socket is already root on the VM, so owning
+ * the env file widens nothing.
  */
 export const buildResumeScript = (input: {
   readonly runId: string
-  readonly attacherUid?: string
+  readonly ownerUid?: string
 }): string =>
   [
     "#!/bin/bash",
     "set -uo pipefail",
     `echo "afk-startup: resume retained run ${input.runId}"`,
-    renderDockerSocketGrant(input.attacherUid),
-    input.attacherUid === undefined
+    renderDockerSocketGrant(input.ownerUid),
+    input.ownerUid === undefined
       ? ""
-      : `chown ${shellQuote(input.attacherUid)} ${shellQuote(`${VM_AFK_DIR}/run.env`)} || true`,
+      : `chown ${shellQuote(input.ownerUid)} ${shellQuote(`${VM_AFK_DIR}/run.env`)} || true`,
     "",
   ].join("\n")
