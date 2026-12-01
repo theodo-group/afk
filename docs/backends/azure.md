@@ -82,7 +82,7 @@ afk attach <run-id> --service postgres
 afk attach <run-id> --host     # a login shell on the VM
 ```
 
-Runs `az network bastion ssh --auth-type AAD` to the VM, signed in as your own Entra account, then `sudo docker exec -it` into the container. A retained Run is started first and deallocated again when the session ends; inside, the exited container is committed and a shell started from it.
+Runs `az network bastion ssh --auth-type AAD` to the VM, signed in as your own Entra account, then `sudo docker exec -it` into the container. Attach first waits, silently, for the VM's sshd to answer, then for the entrypoint's clone to land in `/workspace` on the main service. A retained Run is started first and deallocated again however the session ends; inside, the exited container is committed and a shell started from it.
 
 ## Run lifecycle and reclaim
 

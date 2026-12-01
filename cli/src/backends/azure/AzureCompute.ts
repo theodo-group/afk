@@ -18,6 +18,9 @@ import { resolveRunByIdPrefix } from "../../services/RunIdPrefix.ts"
 import {
   ATTACH_CONTAINER_WAIT_SECONDS,
   ATTACH_CONTAINER_WAIT_TRIES,
+  ATTACH_WORKSPACE_WAIT_TRIES,
+  SSHD_WAIT_SECONDS,
+  SSHD_WAIT_TRIES,
   AZURE_BASTION_NAME,
   AZURE_TAG_MANAGED,
   AZURE_TAG_OWNER,
@@ -198,27 +201,33 @@ export const AzureComputeLive = Layer.effect(
         }
 
         // Bastion carries the SSH session (the VM has no public IP) and
-        // Microsoft Entra ID signs the developer in. ssh allocates a remote TTY
-        // only when given no command, and `docker exec -it` needs one, hence
-        // the `-t` passed through after `--`.
+        // Microsoft Entra ID signs the developer in. Everything after `--` is
+        // passed through to ssh.
+        const bastionArgs = (
+          command: string,
+          sshOpts: ReadonlyArray<string>,
+        ) => [
+          "network",
+          "bastion",
+          "ssh",
+          "--name",
+          AZURE_BASTION_NAME,
+          "--resource-group",
+          resourceGroup,
+          "--target-resource-id",
+          vmId,
+          "--auth-type",
+          "AAD",
+          "--",
+          ...sshOpts,
+          command,
+        ]
+
         const ssh = (command: string) =>
           sub
-            .runInteractive("az", [
-              "network",
-              "bastion",
-              "ssh",
-              "--name",
-              AZURE_BASTION_NAME,
-              "--resource-group",
-              resourceGroup,
-              "--target-resource-id",
-              vmId,
-              "--auth-type",
-              "AAD",
-              "--",
-              "-t",
-              command,
-            ])
+            // ssh allocates a remote TTY only when given no command, and
+            // `docker exec -it` refuses to run without one.
+            .runInteractive("az", bastionArgs(command, ["-t"]))
             .pipe(
               Effect.mapError(
                 (e) =>
@@ -228,6 +237,47 @@ export const AzureComputeLive = Layer.effect(
                   }),
               ),
             )
+
+        // A Run is RUNNING the moment its VM is, before sshd listens (and, on a
+        // resume, before the VM is back up): an interactive ssh then fails with
+        // a connection error. Probe non-interactively and silently until sshd
+        // answers; "Permission denied" counts as an answer, so the interactive
+        // ssh that follows shows the real error. Mirrors the GCP attach.
+        const sshReachable = sub
+          .run(
+            "az",
+            bastionArgs("true", [
+              "-o",
+              "BatchMode=yes",
+              "-o",
+              "ConnectTimeout=10",
+            ]),
+          )
+          .pipe(
+            Effect.map((r) => r.exitCode === 0),
+            Effect.catchAll((e) =>
+              Effect.succeed(/Permission denied/.test(e.stderr)),
+            ),
+          )
+        // Bounded: on giving up, the interactive ssh shows the real error.
+        const waitForSshd = Effect.iterate(
+          { tries: 0, up: false },
+          {
+            while: (s) => !s.up && s.tries < SSHD_WAIT_TRIES,
+            body: (s) =>
+              Effect.gen(function* () {
+                if (yield* sshReachable) return { tries: s.tries + 1, up: true }
+                if (s.tries === 0)
+                  yield* Effect.sync(() =>
+                    process.stderr.write(
+                      "afk: waiting for the VM to accept SSH...\n",
+                    ),
+                  )
+                yield* Effect.sleep(`${SSHD_WAIT_SECONDS} seconds`)
+                return { tries: s.tries + 1, up: false }
+              }),
+          },
+        )
 
         // A developer signs in as their own Entra account with the "Virtual
         // Machine Administrator Login" role, which is what grants sudo — the
@@ -244,11 +294,28 @@ export const AzureComputeLive = Layer.effect(
           `[ -n "$C" ] && break; ` +
           `[ "$i" = 1 ] && echo "afk: waiting for ${svc} to start (the Run may still be pulling its image)..." >&2; ` +
           `sleep ${ATTACH_CONTAINER_WAIT_SECONDS}; done; ` +
-          `if [ -z "$C" ]; then echo "afk: ${svc} never started - follow it with \`afk logs\`" >&2; exit 1; fi; `
+          // Single quotes: inside double quotes the shell would run `afk logs`
+          // as a command substitution on the VM, which has no afk.
+          `if [ -z "$C" ] && ! ${docker} info >/dev/null 2>&1; then echo "afk: cannot reach the Docker daemon on this VM as $(id -un)" >&2; exit 1; fi; ` +
+          `if [ -z "$C" ]; then echo 'afk: ${svc} never started - follow it with \`afk logs ${run.runId}\`' >&2; exit 1; fi; `
+
+        // The main service is execable long before the entrypoint's clone has
+        // landed; wait for its ready marker (entrypoint.sh) so the shell does
+        // not open on an empty /workspace. Bounded, and stops early if the
+        // container exits (a failed clone).
+        const waitWorkspace = (svc: string) =>
+          svc !== mainService
+            ? ""
+            : `for i in $(seq 1 ${ATTACH_WORKSPACE_WAIT_TRIES}); do ` +
+              `${docker} exec "$C" test -e /tmp/afk-workspace-ready 2>/dev/null && break; ` +
+              `[ "$(${docker} inspect -f '{{.State.Running}}' "$C" 2>/dev/null)" = true ] || break; ` +
+              `[ "$i" = 1 ] && echo "afk: waiting for the source clone into /workspace..." >&2; ` +
+              `sleep ${ATTACH_CONTAINER_WAIT_SECONDS}; done; `
 
         const liveCmd = (svc: string) =>
           findCid(svc) +
           `${docker} start "$C" >/dev/null 2>&1 || true; ` +
+          waitWorkspace(svc) +
           `${docker} exec -it "$C" bash 2>/dev/null || ${docker} exec -it "$C" sh`
 
         // Post-mortem: commit the exited container and run a shell from it.
@@ -268,19 +335,23 @@ export const AzureComputeLive = Layer.effect(
           )
         }
 
-        // Re-park a resumed retained Run when the session ends, so
-        // "deallocated" stays its only resting state.
-        const repark = vms
-          .deallocateVm(resourceGroup, vmName)
-          .pipe(Effect.catchAll(() => Effect.void))
-        if (resumable) {
-          yield* vms.startVm(resourceGroup, vmName)
-        }
-
         const dropIn = opts.host
           ? ssh("bash -l")
           : ssh(live ? liveCmd(service) : postMortemCmd(service))
-        yield* resumable ? dropIn.pipe(Effect.ensuring(repark)) : dropIn
+        const session = Effect.zipRight(waitForSshd, dropIn)
+        if (!resumable) return yield* session
+
+        // Resume a retained Run, and re-park it however the session ends — an
+        // interrupt during the boot or the sshd wait included — so
+        // "deallocated" stays its only resting state. Unlike GCE's
+        // startup-script, cloud-init runs the custom data once per instance,
+        // so the boot does not re-run the workload and nothing is swapped in.
+        const repark = vms
+          .deallocateVm(resourceGroup, vmName)
+          .pipe(Effect.catchAll(() => Effect.void))
+        yield* vms
+          .startVm(resourceGroup, vmName)
+          .pipe(Effect.zipRight(session), Effect.ensuring(repark))
       })
 
     const callerPrincipal = auth.account.pipe(
