@@ -34,7 +34,7 @@ export default defineConfig({
         },
       ],
       editLink: {
-        baseUrl: "https://github.com/theodo-group/afk/edit/main/website/",
+        baseUrl: "https://github.com/theodo-group/afk/edit/master/website/",
       },
       customCss: ["./src/styles/custom.css"],
       sidebar: [
