@@ -26,7 +26,7 @@ WORKDIR /workspace
 ```
 
 For a fuller starting point (Bun, common build utilities, clear extension
-points), see the [Claude Code recipe](https://github.com/theodo-group/afk/blob/main/docs/recipes/claude-code.dockerfile).
+points), see the [Claude Code recipe](https://github.com/theodo-group/afk/blob/master/docs/recipes/claude-code.dockerfile).
 
 ## 2. `afk.compose.yml` (optional)
 
