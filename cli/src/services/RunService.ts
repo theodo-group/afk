@@ -59,7 +59,8 @@ export interface RunRequest {
   /** See `StartInput.submittedBy`. */
   readonly submittedBy?: string
   /** Retain the compute primitive past Run end for post-mortem `afk attach`
-   *  (cloud On-Demand only; see StartInput.retain and CONTEXT.md "Retention"). */
+   *  (cloud On-Demand only; see StartInput.retain and CONTEXT.md "Retention").
+   *  Absent ⇒ the project's `retain` setting in afk.config.json. */
   readonly retain?: boolean
   readonly backendOverrides?: Record<string, string | boolean | number>
 }
@@ -290,7 +291,7 @@ export const RunServiceLive = Layer.effect(
           ...(input.submittedBy !== undefined
             ? { submittedBy: input.submittedBy }
             : {}),
-          retain: input.retain,
+          retain: input.retain ?? config.retain,
           backendOverrides: input.backendOverrides,
           built,
         })

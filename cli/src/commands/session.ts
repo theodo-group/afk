@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { RunService } from "../services/RunService.ts"
 import { Output } from "../infra/Output.ts"
 import { UserError } from "../infra/Errors.ts"
+import { resolveRetainFlags, retainOptions } from "./retainOptions.ts"
 import {
   DEFAULT_SESSION_TIMEOUT_HOURS,
   SESSION_KEEPALIVE_COMMAND,
@@ -26,10 +27,8 @@ const detach = Options.boolean("detach", { aliases: ["d"] }).pipe(
     "launch without attaching; enter later with `afk attach <run-id>`",
   ),
 )
-const retain = Options.boolean("retain").pipe(
-  Options.withDescription(
-    "keep the box (stopped, not reclaimed) after its timeout fires so `afk attach` can resume it later (cloud only; incompatible with --spot)",
-  ),
+const { retain, noRetain } = retainOptions(
+  "keep the box (stopped, not reclaimed) after its timeout fires so `afk attach` can resume it later (cloud only; incompatible with --spot). Defaults to `retain` in afk.config.json",
 )
 
 /**
@@ -43,8 +42,8 @@ const retain = Options.boolean("retain").pipe(
  */
 export const session = Command.make(
   "session",
-  { ref, instanceType, spot, timeout, detach, retain },
-  ({ ref, instanceType, spot, timeout, detach, retain }) =>
+  { ref, instanceType, spot, timeout, detach, retain, noRetain },
+  ({ ref, instanceType, spot, timeout, detach, retain, noRetain }) =>
     Effect.gen(function* () {
       const runs = yield* RunService
       const out = yield* Output
@@ -65,7 +64,7 @@ export const session = Command.make(
           timeout._tag === "Some"
             ? timeout.value
             : DEFAULT_SESSION_TIMEOUT_HOURS,
-        retain,
+        retain: yield* resolveRetainFlags({ retain, noRetain }),
         backendOverrides,
       })
 

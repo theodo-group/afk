@@ -185,6 +185,15 @@ export const AfkConfig = Schema.Struct({
   retentionDays: Schema.optional(Schema.Number),
 
   /**
+   * Retain every Run this project launches, as if `--retain` were passed to
+   * `afk run` and `afk session`; `--no-retain` opts a single Run out. A project
+   * default because post-mortem inspection is a team's working habit, not a
+   * per-launch whim. Cloud Backends: implies On-Demand, and fails on Cloudflare
+   * (which cannot retain) just as the flag does.
+   */
+  retain: Schema.optional(Schema.Boolean),
+
+  /**
    * Session Artifacts (see CONTEXT.md): container-side path globs, resolved
    * inside the main service only, that afk collects at graceful Run end and
    * stores for later `afk session-artifact <run-id>` retrieval. Backend-neutral

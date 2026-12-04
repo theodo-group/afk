@@ -156,6 +156,9 @@ export const SchedulerLive = Layer.effect(
                 composeContent: entry.composeContent,
               },
               timeoutHours: entry.timeoutHours,
+              // An Entry pins no retain, so the launching machine's config
+              // must not decide it either.
+              retain: false,
               backendOverrides: {
                 ...(entry.onDemand ? { onDemand: true } : {}),
                 ...(entry.instanceType
