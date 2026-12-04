@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { RunService } from "../services/RunService.ts"
 import { ConfigService } from "../services/ConfigService.ts"
 import { Output } from "../infra/Output.ts"
+import { resolveRetainFlags, retainOptions } from "./retainOptions.ts"
 
 const ref = Options.text("ref").pipe(Options.optional)
 const image = Options.text("image").pipe(
@@ -31,10 +32,8 @@ const dryRun = Options.boolean("dry-run").pipe(
     "print the resolved launch plan (instance type/tier, image, env, compose, …) and exit without launching",
   ),
 )
-const retain = Options.boolean("retain").pipe(
-  Options.withDescription(
-    "keep the instance (stopped, not terminated) after the Run ends so `afk attach` can resume it for post-mortem inspection. Implies --on-demand (Spot cannot be retained); reclaimed after the retention period",
-  ),
+const { retain, noRetain } = retainOptions(
+  "keep the instance (stopped, not terminated) after the Run ends so `afk attach` can resume it for post-mortem inspection. Implies --on-demand (Spot cannot be retained); reclaimed after the retention period. Defaults to `retain` in afk.config.json",
 )
 
 const command = Args.text({ name: "command" }).pipe(Args.repeated)
@@ -55,6 +54,7 @@ export const run = Command.make(
     follow,
     dryRun,
     retain,
+    noRetain,
     command,
   },
   ({
@@ -66,6 +66,7 @@ export const run = Command.make(
     follow,
     dryRun,
     retain,
+    noRetain,
     command,
   }) =>
     Effect.gen(function* () {
@@ -83,7 +84,7 @@ export const run = Command.make(
         ref: ref._tag === "Some" ? ref.value : undefined,
         image: image._tag === "Some" ? image.value : undefined,
         timeoutHours: timeout._tag === "Some" ? timeout.value : undefined,
-        retain,
+        retain: yield* resolveRetainFlags({ retain, noRetain }),
         backendOverrides,
       }
 

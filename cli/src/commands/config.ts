@@ -22,6 +22,7 @@ export const config = Command.make("config", {}, () =>
             `git url             ${c.gitUrl}`,
             `main service        ${c.mainService ?? "agent"}`,
             `default timeout     ${c.defaultTimeoutHours ?? "(unset)"}h`,
+            `retain              ${c.retain ?? false}`,
             ``,
             `[aws]`,
             `  region            ${c.aws?.region ?? "(unset)"}`,
