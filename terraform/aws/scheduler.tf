@@ -17,7 +17,11 @@ locals {
 
   # Rebuild when anything that ends up in the image changes. A fileset hash
   # rather than a timestamp, so a no-op apply does not push 500 MB.
-  scheduler_sources = concat(
+  #
+  # Empty while the scheduler is off: Terraform evaluates every local, and a
+  # copy of this module outside the afk repo (`afk init` drops one at
+  # terraform/afk) has no ../../cli or ../../entrypoint to hash.
+  scheduler_sources = var.scheduler_enabled ? concat(
     [for f in fileset("${local.scheduler_repo_root}/cli/src", "**/*.ts") :
     "${local.scheduler_repo_root}/cli/src/${f}"],
     [
@@ -27,7 +31,7 @@ locals {
     ],
     [for f in fileset("${path.module}/lambda/scheduler", "*") :
     "${path.module}/lambda/scheduler/${f}"],
-  )
+  ) : []
 
   scheduler_src_hash = substr(
     sha1(join("", [for f in local.scheduler_sources : filesha1(f)])),
