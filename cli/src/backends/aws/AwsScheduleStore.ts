@@ -56,6 +56,25 @@ const envFromItem = (item: Item): StoredEnv | null => {
 }
 
 /**
+ * The script decides, the path is only its label: a row that kept the script
+ * runs it whatever became of the path, and a row without the script has no
+ * hook. Absent on every row written before Entries carried one.
+ */
+const preRunHookFromItem = (
+  item: Item,
+): { readonly preRunHook?: StoredEntry["preRunHook"] } => {
+  const content = readS(item, "pre_run_hook")
+  return content === undefined
+    ? {}
+    : {
+        preRunHook: {
+          path: readS(item, "pre_run_hook_path") ?? "pre-run hook",
+          content,
+        },
+      }
+}
+
+/**
  * A row back into an Entry, or null if it is not one. The trigger and the
  * environment cross the wire as JSON strings — `AttrValue` carries no map type
  * — so they are the two fields decoded rather than read, and a row whose
@@ -88,6 +107,7 @@ export const entryFromItem = (item: Item): StoredEntry | null => {
     ...(readS(item, "compose") !== undefined
       ? { composeContent: readS(item, "compose")! }
       : {}),
+    ...preRunHookFromItem(item),
     owner: readS(item, "owner") ?? "",
     timeoutHours: readN(item, "timeout_hours") ?? 0,
     onDemand: readB(item, "on_demand") ?? false,
@@ -134,6 +154,12 @@ export const itemFromEntry = (e: StoredEntry): Item => ({
   // minimal row would add a key the round-trip test asserts is absent.
   ...(e.env.length > 0 ? { env: S(JSON.stringify(e.env)) } : {}),
   ...(e.composeContent !== undefined ? { compose: S(e.composeContent) } : {}),
+  ...(e.preRunHook !== undefined
+    ? {
+        pre_run_hook_path: S(e.preRunHook.path),
+        pre_run_hook: S(e.preRunHook.content),
+      }
+    : {}),
   ...(e.lastError ? { last_error: S(e.lastError) } : {}),
   ...(e.instanceType ? { instance_type: S(e.instanceType) } : {}),
   ...(e.notBefore ? { not_before: S(e.notBefore) } : {}),

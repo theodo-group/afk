@@ -14,6 +14,7 @@ import { ScheduleFile, type StoredEnv } from "../schema/Schedule.ts"
 import { firstDueAt, parseTrigger, validateEntries } from "./Triggers.ts"
 import { resolveScheduleEnv } from "./ScheduleEnv.ts"
 import { lintCompose } from "./Compose.ts"
+import { readHookToPin } from "./PreRunHook.ts"
 import {
   AwsError,
   CloudflareError,
@@ -43,6 +44,8 @@ export interface SubmitReport {
   readonly env: StoredEnv
   /** Whether an `afk.compose.yml` was pinned; the file itself is not echoed. */
   readonly composePinned: boolean
+  /** The pre-run hook pinned on every Entry, by path; undefined when none. */
+  readonly preRunHookPinned: string | undefined
   readonly entries: ReadonlyArray<StoredEntry>
   /** Entries left as they stood because their Run was already in flight. */
   readonly preserved: ReadonlyArray<string>
@@ -136,7 +139,8 @@ export const ScheduleServiceLive = Layer.effect(
           // Run authenticates as whoever scheduled it rather than as whoever
           // deployed the Scheduler. One local read plus one list, so it sits
           // ahead of the ls-remotes.
-          const { config, envEntries, composeContent } = yield* cfg.load
+          const { config, envEntries, composeContent, projectRoot } =
+            yield* cfg.load
           const stored = yield* secrets.list
           const env = resolveScheduleEnv({
             envEntries,
@@ -166,6 +170,13 @@ export const ScheduleServiceLive = Layer.effect(
                   : new UserError({ message: `${COMPOSE_FILE}: ${String(e)}` }),
             })
           }
+
+          // The hook travels whole, like the compose file: the Scheduler has
+          // no checkout to read it from at fire time.
+          const preRunHook =
+            config.hooks?.preRun !== undefined
+              ? yield* readHookToPin(projectRoot, config.hooks.preRun)
+              : undefined
 
           // (c) Every ref exists on origin — at the developer's desk, not at
           // 3am. One ls-remote per distinct ref; no work tree needed.
@@ -222,6 +233,7 @@ export const ScheduleServiceLive = Layer.effect(
               image: built.image,
               env: env.env,
               ...(composeContent !== undefined ? { composeContent } : {}),
+              ...(preRunHook !== undefined ? { preRunHook } : {}),
               owner: owner.id,
               timeoutHours: e.timeoutHours ?? defaultTimeout,
               onDemand: e.onDemand ?? false,
@@ -241,6 +253,7 @@ export const ScheduleServiceLive = Layer.effect(
             imageSkipped: built.skipped,
             env: env.env,
             composePinned: composeContent !== undefined,
+            preRunHookPinned: preRunHook?.path,
             entries,
             preserved: result.preserved,
             removed: result.removed,

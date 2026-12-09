@@ -38,6 +38,11 @@ const full: StoredEntry = {
     '      AFK_COMMAND_INNER: "${AFK_COMMAND}"',
     "",
   ].join("\n"),
+  preRunHook: {
+    path: "scripts/afk/pre-run.sh",
+    content:
+      '#!/usr/bin/env bash\nset -euo pipefail\necho "VINI_WINRM_HOST=$(start-windows)"\n',
+  },
   owner: "AROAEXAMPLE:jjauzion",
   timeoutHours: 24,
   onDemand: true,
@@ -158,5 +163,30 @@ describe("the schedule row mapping", () => {
     expect(
       entryFromItem({ ...itemFromEntry(minimal), state: { S: "hibernating" } }),
     ).toBeNull()
+  })
+
+  it("stores a pinned pre-run hook as two attributes, and reads it back", () => {
+    const item = itemFromEntry(full)
+    expect(item.pre_run_hook_path).toEqual({ S: "scripts/afk/pre-run.sh" })
+    expect(item.pre_run_hook).toEqual({ S: full.preRunHook!.content })
+    expect(entryFromItem(item)?.preRunHook).toEqual(full.preRunHook)
+  })
+
+  it("reads a row written before Entries carried a hook as having none", () => {
+    const {
+      pre_run_hook: _content,
+      pre_run_hook_path: _path,
+      ...legacy
+    } = itemFromEntry(full)
+    const back = entryFromItem(legacy)
+    expect(back).not.toBeNull()
+    expect(back?.preRunHook).toBeUndefined()
+  })
+
+  it("runs a stored script even if its path label went missing", () => {
+    const { pre_run_hook_path: _path, ...partial } = itemFromEntry(full)
+    expect(entryFromItem(partial)?.preRunHook?.content).toBe(
+      full.preRunHook!.content,
+    )
   })
 })

@@ -1,5 +1,4 @@
 import { Effect, Layer, Schedule } from "effect"
-import { randomUUID } from "node:crypto"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { type LocalBackendPlan, planLocalRun } from "./LocalRunPlan.ts"
@@ -174,7 +173,7 @@ export const LocalComputeLive = Layer.effect(
           goldenImageId: latestGolden.id,
           composeContent,
           input,
-          runId: randomUUID(),
+          runId: input.runId,
           startedAt: new Date().toISOString(),
         })
         yield* Effect.forEach(core.warnings, (w) => Effect.logWarning(w))

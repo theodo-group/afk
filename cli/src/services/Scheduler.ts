@@ -15,6 +15,7 @@ import {
   GcpError,
   AzureError,
   GitError,
+  HookError,
   UserError,
 } from "../infra/Errors.ts"
 import type { EntryOutcome } from "../schema/Schedule.ts"
@@ -53,6 +54,7 @@ export interface TickReport {
 
 type TickError =
   | UserError
+  | HookError
   | AwsError
   | CloudflareError
   | GcpError
@@ -151,9 +153,12 @@ export const SchedulerLive = Layer.effect(
               // The Lambda is the Owner — it makes the call — but the Run is
               // the submitter's, and that is what people should see.
               submittedBy: entry.owner,
+              // The hook too: the Lambda has no checkout to find one in, and
+              // must not run whatever its own config happens to name.
               pinned: {
                 envEntries: entry.env,
                 composeContent: entry.composeContent,
+                preRunHook: entry.preRunHook,
               },
               timeoutHours: entry.timeoutHours,
               // An Entry pins no retain, so the launching machine's config

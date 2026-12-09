@@ -160,6 +160,20 @@ export const AzureBackendConfig = Schema.Struct({
 })
 export type AzureBackendConfig = typeof AzureBackendConfig.Type
 
+/**
+ * Project code afk runs around a Run. Backend-neutral: a hook is the
+ * project's, and runs on the launching machine whatever the Backend.
+ */
+export const HooksConfig = Schema.Struct({
+  /**
+   * [[pre-run-hook|Pre-run Hook]]: an executable, relative to the project
+   * root, that afk runs just before it launches each Run. Its `KEY=value`
+   * stdout lines join the Run's environment. Absent ⇒ no hook.
+   */
+  preRun: Schema.optional(Schema.String),
+})
+export type HooksConfig = typeof HooksConfig.Type
+
 export const BackendName = Schema.Literal(
   "aws",
   "cloudflare",
@@ -202,6 +216,8 @@ export const AfkConfig = Schema.Struct({
    * empty means nothing is collected.
    */
   sessionArtifacts: Schema.optional(Schema.Array(Schema.String)),
+
+  hooks: Schema.optional(HooksConfig),
 
   /**
    * Default instance type / tier picked when the dev passes no `--instance-type`

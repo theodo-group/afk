@@ -1,5 +1,4 @@
 import { Effect, Layer, Option } from "effect"
-import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -120,7 +119,7 @@ export const GcpComputeLive = Layer.effect(
 
         const composeRaw = input.composeContent
 
-        const runId = randomUUID()
+        const runId = input.runId
         // Inject the gcplogs driver + per-service labels so `afk logs` can filter
         // Cloud Logging per service (the core then substitutes ${AFK_IMAGE}).
         const composeContent = composeRaw

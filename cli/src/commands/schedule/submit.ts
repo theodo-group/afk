@@ -82,6 +82,7 @@ export const submit = Command.make("submit", { file }, ({ file }) =>
             // is visible rather than discovered at 3am.
             `  env: ${renderEnv(report.env)}`,
             `  compose: ${report.composePinned ? `${COMPOSE_FILE} pinned` : `none — no ${COMPOSE_FILE}, Runs start without a stack`}`,
+            `  pre-run hook: ${report.preRunHookPinned !== undefined ? `${report.preRunHookPinned} pinned — the Scheduler runs this copy, with its own role` : "none"}`,
             ...report.entries.map(
               (e) =>
                 `  ${e.entryId.padEnd(24)} ${renderTrigger(e.trigger)}${

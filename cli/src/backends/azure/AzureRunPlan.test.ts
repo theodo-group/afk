@@ -47,6 +47,7 @@ const baseInput = (
     "/subscriptions/x/resourceGroups/afk/providers/Microsoft.Compute/images/afk-golden-1",
   composeContent: undefined,
   input: {
+    runId: RUN_ID,
     command: ["claude", "go"],
     envEntries: [],
     composeContent: undefined,

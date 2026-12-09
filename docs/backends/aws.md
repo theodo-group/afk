@@ -119,6 +119,60 @@ Stored in **SSM Parameter Store SecureString** under `/afk/secrets/<name>`. The 
 - `afk ls --all` drops the owner filter (requires broader IAM).
 - `afk history` reads the DynamoDB `afk-runs` table for older Runs.
 
+## Pre-run hook
+
+A project's `hooks.preRun` ([configuration](https://theodo-group.github.io/afk/reference/configuration/#pre-run-hook)) runs on the launching machine just before `ec2:RunInstances`. On AWS it gets, besides the generic variables:
+
+| Variable | Value |
+|---|---|
+| `AFK_AWS_REGION` | The Run's region (`aws.region`). |
+| `AFK_AWS_ACCOUNT_ID` | The account, from `sts:GetCallerIdentity`. |
+| `AFK_AWS_SUBNET_ID` | The subnet the Run VM will launch into. afk picks it — at random among the Run subnets, as it always does — *before* the hook runs, then launches into that subnet only. |
+| `AFK_AWS_SECURITY_GROUP_ID` | The Run VM's security group. |
+
+A project that places its own resources beside the Run (same subnet, so same AZ and no cross-subnet firewall rules) reads `AFK_AWS_SUBNET_ID`; nothing ever moves a Run off the subnet its hook was given.
+
+### What a project can rely on, to clean up
+
+afk never deletes what a hook creates. A project reclaims it by watching the Run's instance, which afk keeps to a fixed contract:
+
+- **One instance per Run**, tagged `afk:run-id`, `afk:repo`, `afk:managed=true`, `afk:started-at` (ISO 8601) and `afk:timeout-hours`. These keys are literal — `aws.resourcePrefix` renames resources, never tag keys.
+- **Its end is an EC2 state change.** However a Run ends — its command exits, it fails, `afk kill`, its timeout, a Spot reclaim — the instance leaves `running`: `shutting-down` then `terminated`, or `stopping` then `stopped` for a `--retain` Run. EC2 publishes an "EC2 Instance State-change Notification" to EventBridge for each.
+- **A bounded lifetime.** The sweeper terminates a Run's instance at most `afk:timeout-hours` + 30 minutes after `afk:started-at`, plus up to 15 minutes until its next tick.
+- **A launch that failed has no instance at all** — including one that failed after its hook succeeded (afk prints a warning naming the Run id).
+
+Never put `afk:*` tags on a hook's own resources: `afk:managed=true` puts a resource in the sweeper's reach.
+
+### Recipe: cleaning up after a Run
+
+1. **Tag** what the hook creates with the Run id and an expiry, under the project's own prefix — e.g. `myproject:run-id=$AFK_RUN_ID` and `myproject:expires-at=<now + AFK_TIMEOUT_HOURS + 1h>`, which is past the sweeper's own deadline for the Run.
+2. **React to the Run's end.** An EventBridge rule on the Run instances' state changes, targeting a small Lambda:
+
+   ```json
+   {
+     "source": ["aws.ec2"],
+     "detail-type": ["EC2 Instance State-change Notification"],
+     "detail": { "state": ["shutting-down", "stopping", "stopped", "terminated"] }
+   }
+   ```
+
+   The event carries only the instance id and state, so the Lambda describes the instance (a terminated one stays describable, tags included, for about an hour), ignores it unless `afk:repo` is the project's, and deletes whatever carries that `afk:run-id`. Running twice on one event must be harmless.
+3. **Reconcile periodically** (every few minutes): delete anything past its expiry, and anything older than a few minutes whose Run has no `pending` or `running` instance tagged `afk:run-id` = its own. This covers what no event will: a launch that failed after the hook, a CLI that died between the hook and the launch, a missed event.
+4. **Undo partial work in the hook itself** — a `trap` that deletes what it created when it fails — since a failed hook launches nothing and nothing else knows what it started.
+
+### On the Scheduler
+
+A scheduled Run's hook runs in the Scheduler Lambda, as the copy `afk schedule submit` pinned on the Entry, with the **Scheduler's role** (`<project_name>-scheduler-role`) as its credentials. afk's module grants that role nothing for hooks: attach the project's own policy to it — the same one its developers need for the hook — e.g.
+
+```hcl
+resource "aws_iam_role_policy_attachment" "scheduler_hook" {
+  role       = "afk-scheduler-role"
+  policy_arn = aws_iam_policy.my_hook.arn
+}
+```
+
+The Lambda image has bash, the AWS CLI v2, git, tar, gzip, unzip and findutils — no `jq`, so a hook uses the CLI's own `--query`/`--output text`. The hook's stderr lands in the tick's log. A tick launches up to four Entries at once within the Lambda's 300-second timeout, so keep hooks well inside their 120 seconds. A hook that fails is retried on the next tick like a refused launch — each attempt a new Run id — while one that cannot run, or prints output the contract refuses, settles its Entry at once. Editing the hook changes nothing for a submitted Schedule until it is re-submitted.
+
 ## Costs
 
 - VPC + IGW, no NAT/endpoints, sweeper Lambda + EventBridge, DynamoDB on-demand: ~$0 baseline.

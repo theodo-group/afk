@@ -7,6 +7,7 @@ import {
   ConfigError,
   UserError,
 } from "../../infra/Errors.ts"
+import type { PinnedPreRunHook } from "../PreRunHook.ts"
 import type {
   EntryOutcome,
   EntryState,
@@ -39,6 +40,12 @@ export interface StoredEntry {
    * launch with no stack at all. Absent when the project has no compose file.
    */
   readonly composeContent?: string
+  /**
+   * The project's pre-run hook, pinned at submit as a whole script: the
+   * Scheduler runs this copy from a temporary directory, never a file of its
+   * own. Absent when the project had no `hooks.preRun`.
+   */
+  readonly preRunHook?: PinnedPreRunHook
   readonly owner: string
   readonly timeoutHours: number
   readonly onDemand: boolean

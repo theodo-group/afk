@@ -73,8 +73,36 @@ export class AzureError extends Data.TaggedError("AzureError")<{
   readonly message: string
 }> {}
 
+/**
+ * A [[pre-run-hook|Pre-run Hook]] ran and did not succeed: a non-zero exit, a
+ * timeout, or a script that could not be staged to run. Deliberately not a
+ * `UserError`: a hook can fail for a passing reason — no capacity for the VM it
+ * starts — so the Scheduler retries it within its budget, as it would a
+ * refused launch. A hook that cannot be found, or whose output breaks the
+ * contract, is a `UserError` instead.
+ */
+export class HookError extends Data.TaggedError("HookError")<{
+  /** The hook as the project names it, e.g. `scripts/afk/pre-run.sh`. */
+  readonly path: string
+  /** What happened, completing "pre-run hook <path> …". */
+  readonly reason: string
+  /** The last lines of the hook's stderr, which is where it explains itself. */
+  readonly stderrTail: string
+}> {
+  override get message(): string {
+    const head = `pre-run hook ${this.path} ${this.reason}`
+    return this.stderrTail.length === 0
+      ? head
+      : `${head}\nits stderr ended with:\n${this.stderrTail
+          .split("\n")
+          .map((l) => `  ${l}`)
+          .join("\n")}`
+  }
+}
+
 export type AfkError =
   | UserError
+  | HookError
   | SubprocessError
   | ParseError
   | AwsError

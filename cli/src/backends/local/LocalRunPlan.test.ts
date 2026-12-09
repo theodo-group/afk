@@ -21,6 +21,7 @@ const baseInput = (
   goldenImageId: "afk-golden-local:abc123",
   composeContent: overrides.composeContent,
   input: {
+    runId: "11111111-2222-3333-4444-555555555555",
     command: ["claude", "go"],
     envEntries: [],
     composeContent: undefined,
