@@ -396,8 +396,9 @@ export const RunServiceLive = Layer.effect(
           },
         }
         // Validation only: a Run afk would refuse must not get as far as the
-        // hook, which may already be spending money. Its warnings wait for
-        // the real `prepare` below, so they print once.
+        // hook, which may already be spending money. Its logged warnings
+        // wait for the real `prepare` below, so they print once; Cloudflare
+        // prints its own through Output, so there they still show twice.
         const validated = yield* compute
           .prepare(placed)
           .pipe(Logger.withMinimumLogLevel(LogLevel.Error))
@@ -413,7 +414,8 @@ export const RunServiceLive = Layer.effect(
             runId: base.runId,
             repo: validated.repoName,
             backend: compute.backendName,
-            branch: validated.branch,
+            // what the Run checks out: with --ref, not this checkout's branch
+            branch: placed.ref ?? validated.branch,
             sha: validated.sha,
             timeoutHours: validated.timeoutHours,
             scheduled,

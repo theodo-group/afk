@@ -1,4 +1,5 @@
 import { describe, it, expect } from "bun:test"
+import { randomBytes } from "node:crypto"
 import { Either } from "effect"
 import type { AfkConfig } from "../../schema/Config.ts"
 import type { StartInput } from "../../services/backend/Compute.ts"
@@ -284,6 +285,20 @@ describe("finalizeAwsPlan and a pre-run hook's subnet", () => {
   it("refuses a pinned subnet the placement does not offer", () => {
     const r = finalizeAwsPlan(coreWith({ subnetId: "subnet-z" }), placement)
     expect(Either.isLeft(r) && r.left).toBeInstanceOf(UserError)
+  })
+
+  it("refuses a boot script over EC2's user-data limit, before any hook runs", () => {
+    // random bytes barely compress, so gzip cannot bring this under 16 KiB
+    const noise = randomBytes(16_000).toString("base64")
+    const r = planAwsRun(
+      baseInput({ startInput: { command: ["echo", noise] } }),
+    )
+    if (Either.isLeft(r)) throw r.left
+    const finalized = finalizeAwsPlan(r.right, placement)
+    expect(Either.isLeft(finalized) && finalized.left).toBeInstanceOf(UserError)
+    expect(Either.isLeft(finalized) && finalized.left.message).toContain(
+      "boot payload too large",
+    )
   })
 })
 

@@ -287,6 +287,13 @@ describe("RunService.start with a pre-run hook", () => {
     expect(call?.env.AFK_SCHEDULED).toBeUndefined()
   })
 
+  it("names the ref the Run checks out, not the launching branch", async () => {
+    const h = harness(withHook)
+    await h.run((runs) => runs.start({ ...REQUEST, ref: "feature-x" }))
+    const [call] = hookCallsOf(h.log)
+    expect(call?.env.AFK_BRANCH).toBe("feature-x")
+  })
+
   it("pins both prepares to the Backend's placement", async () => {
     const h = harness(withHook)
     await h.run((runs) =>

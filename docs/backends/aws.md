@@ -171,7 +171,7 @@ resource "aws_iam_role_policy_attachment" "scheduler_hook" {
 }
 ```
 
-The Lambda image has bash, the AWS CLI v2, git, tar, gzip, unzip and findutils — no `jq`, so a hook uses the CLI's own `--query`/`--output text`. The hook's stderr lands in the tick's log. A tick launches up to four Entries at once within the Lambda's 300-second timeout, so keep hooks well inside their 120 seconds. A hook that fails is retried on the next tick like a refused launch — each attempt a new Run id — while one that cannot run, or prints output the contract refuses, settles its Entry at once. Editing the hook changes nothing for a submitted Schedule until it is re-submitted.
+The Lambda image has bash, the AWS CLI v2, git, tar, gzip, unzip and findutils — no `jq`, so a hook uses the CLI's own `--query`/`--output text`. The hook's stderr lands in the tick's log. A tick launches up to four Entries at once within the Lambda's 300-second timeout, so keep hooks well inside their 120 seconds. A hook that fails is retried on the next tick like a refused launch, and so is a launch refused after its hook succeeded (Spot capacity, typically). Each attempt runs the hook again under a new Run id, so one Entry can run its hook up to three times; what the earlier attempts created is what step 3 of the recipe reconciles. A hook that cannot run, or prints output the contract refuses, settles its Entry at once, as does a Run afk would refuse anyway — that is checked before the hook runs. Editing the hook changes nothing for a submitted Schedule until it is re-submitted.
 
 ## Costs
 

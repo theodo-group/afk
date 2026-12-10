@@ -10,7 +10,7 @@ import type {
 } from "../../services/backend/Compute.ts"
 import { UserError } from "../../infra/Errors.ts"
 import { assembleRunPlan } from "../../services/RunPlan.ts"
-import { buildUserData } from "../../services/UserData.ts"
+import { buildUserData, userDataOverLimit } from "../../services/UserData.ts"
 import { collectionBases } from "../../services/SessionArtifact.ts"
 import { retainedUntilIso } from "../../services/retention.ts"
 import { anonymousOwnerWarning, resolveOwner } from "./OwnerId.ts"
@@ -364,7 +364,9 @@ export const planAwsRun = (
 
 /** Attach the fetched network placement to a core, producing the final
  *  PreparedRun the shell returns — or a UserError when the core is pinned to a
- *  subnet the placement does not offer. Pure. */
+ *  subnet the placement does not offer, or its boot script cannot fit in
+ *  user-data. A plan that cannot launch is refused here, before a pre-run hook
+ *  has run, and as a UserError so the Scheduler does not retry it. Pure. */
 export const finalizeAwsPlan = (
   core: AwsRunCore,
   placement: {
@@ -378,6 +380,15 @@ export const finalizeAwsPlan = (
       new UserError({
         message: `Subnet '${pinned}' is not one afk launches Runs into.`,
         hint: `Pick one of: ${placement.subnetIds.join(", ")}`,
+      }),
+    )
+  }
+  const tooLarge = userDataOverLimit(core.backendPlanBase.userData)
+  if (tooLarge !== undefined) {
+    return Either.left(
+      new UserError({
+        message: tooLarge,
+        hint: "The Run's command, compose file and environment — a pre-run hook's outputs included — all travel in it: run a committed script instead of an inline command, or trim afk.compose.yml.",
       }),
     )
   }

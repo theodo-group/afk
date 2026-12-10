@@ -101,13 +101,17 @@ export const hookEnv = (i: HookEnvInput): Record<string, string> => ({
 const KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /**
- * What a refused line looked like, without what may be a value: only the text
- * before the first `=`, since a malformed `export TOKEN=…` is still a token.
+ * Why a line was refused, without what may be a value: only the text before
+ * the first `=`, since a malformed `export TOKEN=…` is still a token — and
+ * nothing of a line with no `=`, which may be a bare value printed by mistake.
  */
-const preview = (line: string): string => {
-  const eq = line.indexOf("=")
-  const shown = eq < 0 ? line : `${line.slice(0, eq)}=…`
-  return JSON.stringify(shown.length > 60 ? `${shown.slice(0, 60)}…` : shown)
+const malformedLine = (line: number, raw: string): string => {
+  const eq = raw.indexOf("=")
+  if (eq < 0) {
+    return `line ${line} is not KEY=value: no \`=\` (${raw.length} characters, not shown in case it is a value)`
+  }
+  const shown = `${raw.slice(0, eq)}=…`
+  return `line ${line} is not KEY=value: ${JSON.stringify(shown.length > 60 ? `${shown.slice(0, 60)}…` : shown)}`
 }
 
 /**
@@ -135,8 +139,9 @@ export const parseHookOutput = (
     ])
   }
 
+  // a CRLF line ending is not part of the value
   const lines = stdout
-    .split("\n")
+    .split(/\r?\n/)
     .map((raw, i) => ({ line: i + 1, raw }))
     .filter(({ raw }) => raw.trim() !== "" && !raw.trimStart().startsWith("#"))
   type Read =
@@ -154,9 +159,7 @@ export const parseHookOutput = (
 
   const problems = [
     ...read.flatMap((r) =>
-      "malformed" in r
-        ? [`line ${r.line} is not KEY=value: ${preview(r.malformed)}`]
-        : [],
+      "malformed" in r ? [malformedLine(r.line, r.malformed)] : [],
     ),
     ...outputs.flatMap((o) =>
       o.name.startsWith("AFK_")
@@ -198,7 +201,11 @@ export const hookFailure = (
       })
     : undefined
 
-/** A hook small enough to travel on an Entry, or why it is not. */
+/**
+ * A hook that can travel on an Entry and run on the Scheduler, or why not.
+ * Refused at submit rather than at fire time, when nobody is watching and
+ * its failure would settle the Entry and everything after it.
+ */
 export const pinnableHook = (
   path: string,
   content: string,
@@ -211,7 +218,14 @@ export const pinnableHook = (
           hint: "The Scheduler runs the hook from its Entry, so it must be one self-contained file: move the bulk elsewhere (a tool it installs, an image it pulls).",
         }),
       )
-    : Either.right({ path, content })
+    : !content.startsWith("#!")
+      ? Either.left(
+          new UserError({
+            message: `pre-run hook ${path} does not start with a \`#!\` line, so the Scheduler cannot run it.`,
+            hint: "A scheduled hook is a script: start it with e.g. `#!/usr/bin/env bash`.",
+          }),
+        )
+      : Either.right({ path, content })
 }
 
 // ---------------------------------------------------------------------------
@@ -221,7 +235,7 @@ export const pinnableHook = (
 /**
  * Read the project's hook to pin it on a Schedule's Entries. The file is read
  * as `submit` builds — from a clean checkout — so what is pinned is what is
- * committed.
+ * committed, unless the hook is a file git ignores.
  */
 export const readHookToPin = (
   projectRoot: string,
@@ -274,15 +288,22 @@ export const PreRunHookLive = Layer.effect(
           hint,
         })
       const fixPath = `Fix \`hooks.preRun\` in ${CONFIG_FILE}: a path relative to the project root.`
-      const stat = statSync(file, { throwIfNoEntry: false })
-      return stat === undefined
-        ? Effect.fail(refuse("does not exist", fixPath))
-        : !stat.isFile()
-          ? Effect.fail(refuse("is not a file", fixPath))
-          : Effect.try({
-              try: () => accessSync(file, fsConstants.X_OK),
-              catch: () => refuse("is not executable", `chmod +x ${hook.path}`),
-            })
+      return Effect.try({
+        try: () => statSync(file, { throwIfNoEntry: false }),
+        catch: (cause) => refuse(`cannot be read: ${String(cause)}`, fixPath),
+      }).pipe(
+        Effect.flatMap((stat) =>
+          stat === undefined
+            ? Effect.fail(refuse("does not exist", fixPath))
+            : !stat.isFile()
+              ? Effect.fail(refuse("is not a file", fixPath))
+              : Effect.try({
+                  try: () => accessSync(file, fsConstants.X_OK),
+                  catch: () =>
+                    refuse("is not executable", `chmod +x ${hook.path}`),
+                }),
+        ),
+      )
     }
 
     const execute = (
@@ -314,26 +335,30 @@ export const PreRunHookLive = Layer.effect(
     const staged = <A, E>(
       hook: PinnedPreRunHook,
       use: (file: string, dir: string) => Effect.Effect<A, E>,
-    ) =>
-      Effect.acquireUseRelease(
+    ) => {
+      const unstageable = (cause: unknown) =>
+        new HookError({
+          path: hook.path,
+          reason: `could not be staged in a temporary directory: ${String(cause)}`,
+          stderrTail: "",
+        })
+      // only the directory is acquired, so a failed write still removes it
+      return Effect.acquireUseRelease(
         Effect.try({
-          try: () => {
-            const dir = mkdtempSync(join(tmpdir(), "afk-pre-run-"))
-            const file = join(dir, basename(hook.path))
-            writeFileSync(file, hook.content, { mode: 0o700 })
-            return { dir, file }
-          },
-          catch: (cause) =>
-            new HookError({
-              path: hook.path,
-              reason: `could not be staged in a temporary directory: ${String(cause)}`,
-              stderrTail: "",
-            }),
+          try: () => mkdtempSync(join(tmpdir(), "afk-pre-run-")),
+          catch: unstageable,
         }),
-        ({ dir, file }) => use(file, dir),
-        ({ dir }) =>
+        (dir) => {
+          const file = join(dir, basename(hook.path))
+          return Effect.try({
+            try: () => writeFileSync(file, hook.content, { mode: 0o700 }),
+            catch: unstageable,
+          }).pipe(Effect.flatMap(() => use(file, dir)))
+        },
+        (dir) =>
           Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
       )
+    }
 
     const run = ({
       hook,

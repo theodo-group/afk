@@ -5,10 +5,17 @@
  * policy is tested without a Layer and without fabricating an AWS failure.
  *
  * The distinction that matters is *where in the lifecycle* the failure lands.
- * A launch that was refused created no Run, so nothing happened and retrying
- * is free. A Run that started and then died is the opposite: it may already
- * have pushed commits, commented on a ticket or spent Claude quota, so it
- * settles and is never retried. Only this side of the line retries.
+ * A launch that was refused created no Run, so afk spent nothing and retrying
+ * is free to afk. A Run that started and then died is the opposite: it may
+ * already have pushed commits, commented on a ticket or spent Claude quota, so
+ * it settles and is never retried. Only this side of the line retries.
+ *
+ * With a pre-run hook, "free" stops at afk: a launch refused after the hook ran
+ * leaves whatever the hook created, and the retry runs the hook again under a
+ * new Run id. It is retried anyway — Spot capacity at 23:00 is the normal
+ * case, and the project's own clean-up reconciles Runs that never launched
+ * (see the AWS Backend docs). What cannot launch on any tick is a `UserError`
+ * from `prepare`, before the hook, so it does not get that far.
  */
 export type LaunchFailureAction = "retry" | "settle"
 

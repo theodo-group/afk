@@ -119,11 +119,20 @@ describe("parseHookOutput", () => {
     expect(parseHookOutput(HOOK, "", [])).toEqual(Either.right([]))
   })
 
-  it("refuses a line that is not KEY=value, naming it", () => {
-    const e = refusal("OK=1\nstarting the VM...\n")
+  it("refuses a line with no =, without repeating it: it may be a value", () => {
+    const e = refusal("OK=1\nghp_s3cr3tt0k3n\n")
     expect(e).toBeInstanceOf(UserError)
-    expect(e.message).toContain("line 2 is not KEY=value")
-    expect(e.message).toContain("starting the VM...")
+    expect(e.message).toContain("line 2 is not KEY=value: no `=`")
+    expect(e.message).not.toContain("ghp_s3cr3tt0k3n")
+  })
+
+  it("drops a CRLF line ending from the value", () => {
+    expect(parseHookOutput(HOOK, "HOST=10.0.0.5\r\nPORT=5985\r\n", [])).toEqual(
+      Either.right([
+        { name: "HOST", value: "10.0.0.5" },
+        { name: "PORT", value: "5985" },
+      ]),
+    )
   })
 
   it("refuses a key outside [A-Za-z_][A-Za-z0-9_]*, without echoing its value", () => {
@@ -266,6 +275,11 @@ describe("pinnableHook", () => {
     const r = pinnableHook(HOOK, "x".repeat(PRE_RUN_HOOK_MAX_PINNED_BYTES + 1))
     expect(Either.isLeft(r)).toBe(true)
   })
+
+  it("refuses one without a #! line, which the Scheduler could not start", () => {
+    const r = pinnableHook(HOOK, "echo A=1\n")
+    expect(Either.isLeft(r) && r.left.message).toContain("`#!` line")
+  })
 })
 
 describe("PreRunHookLive", () => {
@@ -334,6 +348,28 @@ describe("PreRunHookLive", () => {
       f.startsWith("afk-pre-run-"),
     ).length
     expect(after).toBe(before)
+  })
+
+  it("removes the private directory even when the copy cannot be written", async () => {
+    const count = () =>
+      readdirSync(tmpdir()).filter((f) => f.startsWith("afk-pre-run-")).length
+    const before = count()
+    // a path with no file name stages onto the directory itself: EISDIR
+    const r = await Effect.runPromise(
+      hooks
+        .run({
+          hook: { kind: "pinned", path: "/", content: "#!/bin/sh\n" },
+          env: {},
+        })
+        .pipe(Effect.either),
+    )
+    expect(Either.isLeft(r) && r.left).toBeInstanceOf(HookError)
+    expect(count()).toBe(before)
+  })
+
+  it("refuses a hook it cannot inspect with a UserError, not a defect", async () => {
+    const r = await runFile(`${"x".repeat(300)}.sh`)
+    expect(Either.isLeft(r) && r.left).toBeInstanceOf(UserError)
   })
 
   it("passes a pinned hook without checking a file", async () => {
