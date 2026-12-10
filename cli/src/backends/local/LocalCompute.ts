@@ -194,7 +194,7 @@ export const LocalComputeLive = Layer.effect(
         const dir = ensureDir(runDir(plan.runId))
         ensureDir(runLogsDir(plan.runId))
 
-        // Materialise the env file the bootstrap sources: plain vars + resolved
+        // Materialise the env file the bootstrap reads: plain vars + resolved
         // secret values (self-contained — no in-container fetch). Missing
         // secrets warn rather than fail, mirroring a misconfigured cloud Run.
         const lines: string[] = plan.env.map((e) => `${e.name}=${e.value}`)

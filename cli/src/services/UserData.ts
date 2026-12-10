@@ -45,6 +45,19 @@ export interface UserDataInput {
 const shellQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`
 
 /**
+ * The shell line that exports a Run's env file — `NAME=value` lines, the
+ * format `docker run --env-file` reads — into a boot script's environment,
+ * for `docker compose` to interpolate. Shared by every Backend's boot script.
+ *
+ * Not `set -a; . file`: sourcing reads each value again as shell, so a `;`
+ * ends it, a space splits it and a `$(…)` runs — as root, at boot.
+ * `export "$line"` takes the value as is, as `--env-file` does. `file` is a
+ * shell word, e.g. `"$AFK_ENV_FILE"`.
+ */
+export const exportEnvFile = (file: string): string =>
+  `while IFS= read -r _afk_env || [ -n "$_afk_env" ]; do case "$_afk_env" in [A-Za-z_]*=*) export "$_afk_env" ;; esac; done < ${file}`
+
+/**
  * EC2's hard ceiling on user-data. AWS counts the base64-encoded form, so the
  * raw script may be at most ~3/4 of this.
  */
@@ -244,7 +257,7 @@ export const buildUserData = (input: UserDataInput): string => {
     ? [
         // export env-file vars + AFK_COMMAND so compose interpolation picks them up.
         `export AFK_COMMAND=${shellQuote(cmdShell)}`,
-        `set -a; . "$AFK_ENV_FILE"; set +a`,
+        exportEnvFile('"$AFK_ENV_FILE"'),
         `cd ${shellQuote(VM_AFK_DIR)}`,
         `timeout --preserve-status ${input.timeoutSeconds}s docker compose -f ${shellQuote(VM_COMPOSE_PATH)} \\`,
         `  up --exit-code-from ${shellQuote(input.mainService)} --abort-on-container-exit`,

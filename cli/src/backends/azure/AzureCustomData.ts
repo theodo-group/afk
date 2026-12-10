@@ -11,6 +11,7 @@ import {
   VM_COMPOSE_PATH,
 } from "../../constants.ts"
 import { RUNS_PARTITION } from "../../adapters/azure/AzStorage.ts"
+import { exportEnvFile } from "../../services/UserData.ts"
 
 /**
  * Functional core for the Azure Backend's VM custom data — the analogue of
@@ -190,7 +191,7 @@ const renderWorkload = (input: AzureCustomDataInput): string => {
   return input.compose
     ? [
         `export AFK_COMMAND=${shellQuote(cmdShell)}`,
-        'set -a; . "$AFK_ENV_FILE"; set +a',
+        exportEnvFile('"$AFK_ENV_FILE"'),
         `cd ${shellQuote(VM_AFK_DIR)}`,
         `timeout --preserve-status ${input.timeoutSeconds}s docker compose -f ${shellQuote(VM_COMPOSE_PATH)} \\`,
         `  up --exit-code-from ${shellQuote(input.mainService)} --abort-on-container-exit`,

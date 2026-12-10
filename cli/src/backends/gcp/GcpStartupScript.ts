@@ -4,6 +4,7 @@ import {
   VM_AFK_DIR,
   VM_COMPOSE_PATH,
 } from "../../constants.ts"
+import { exportEnvFile } from "../../services/UserData.ts"
 
 /**
  * Functional core for the GCP Backend's GCE startup-script — the analogue of
@@ -165,7 +166,7 @@ export const buildStartupScript = (input: GcpStartupScriptInput): string => {
   const runWorkload = input.compose
     ? [
         `export AFK_COMMAND=${shellQuote(cmdShell)}`,
-        `set -a; . "$AFK_ENV_FILE"; set +a`,
+        exportEnvFile('"$AFK_ENV_FILE"'),
         `cd ${shellQuote(VM_AFK_DIR)}`,
         `timeout --preserve-status ${input.timeoutSeconds}s docker compose -f ${shellQuote(VM_COMPOSE_PATH)} \\`,
         `  up --exit-code-from ${shellQuote(input.mainService)} --abort-on-container-exit`,
