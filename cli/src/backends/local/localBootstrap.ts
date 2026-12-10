@@ -1,4 +1,5 @@
 import { LOCAL_RUN_MOUNT } from "../../constants.ts"
+import { exportEnvFile } from "../../services/UserData.ts"
 
 /**
  * PID 1 of a local Run's outer container, baked into the local Golden Image.
@@ -127,7 +128,7 @@ set +e
 if [ -f "\$COMPOSE" ]; then
   export AFK_COMMAND
   export AFK_ENV_FILE="\$ENV_FILE"
-  set -a; . "\$ENV_FILE"; set +a
+  ${exportEnvFile('"$ENV_FILE"')}
   # depends_on / healthcheck conditions are honoured even when detached.
   docker compose -f "\$COMPOSE" up -d >>"\$COMBINED" 2>&1
   SVCS=\$(docker compose -f "\$COMPOSE" config --services 2>/dev/null)
