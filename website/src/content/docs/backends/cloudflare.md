@@ -6,7 +6,7 @@ description: "One Container instance per Run via a customer-deployed launcher Wo
 
 Each Run is one Cloudflare Container instance bound to a Durable Object inside a customer-deployed launcher Worker. The Container runs rootless `dockerd` to host the workload. The Compose Contract is honored under additional per-backend rules (rootless-only images, `network_mode: host`, no privileged).
 
-See the [Quickstart](/afk/getting-started/quickstart/#on-cloudflare) for the setup commands. This document covers the topology, limitations, provisioning, and attach / lifecycle / cost specifics. See also [`worker/cloudflare/README.md`](https://github.com/theodo-group/afk/blob/main/worker/cloudflare/README.md) for the launcher Worker's internals.
+See the [Quickstart](/afk/getting-started/quickstart/#on-cloudflare) for the setup commands. This document covers the topology, limitations, provisioning, and attach / lifecycle / cost specifics. See also [`worker/cloudflare/README.md`](https://github.com/theodo-group/afk/blob/master/worker/cloudflare/README.md) for the launcher Worker's internals.
 
 ## Topology and limitations
 
