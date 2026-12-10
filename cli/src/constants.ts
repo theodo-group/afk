@@ -173,6 +173,25 @@ export const SCHEDULER_LAUNCH_ATTEMPTS = 3
 // comfortably exceed the longest Entry timeout.
 export const SCHEDULER_HISTORY_WINDOW = "30d"
 
+// ---------- Pre-run Hook ----------
+//
+// The hook runs on the launching machine, in line with the launch, so its
+// budget is the developer's wait and, on the Scheduler, a share of the Lambda's
+// own timeout. Long enough to start a VM, too short to wait for one to boot —
+// which is the line the contract draws (see CONTEXT.md "Pre-run Hook").
+export const PRE_RUN_HOOK_TIMEOUT_SECONDS = 120
+// Between SIGTERM and SIGKILL when a hook has to be stopped: a chance for its
+// own trap to undo what it half-did.
+export const PRE_RUN_HOOK_KILL_GRACE_SECONDS = 5
+// What a hook may print on stdout. Its outputs land in the Run VM's boot
+// script, which EC2 caps at 16 KiB with everything else afk puts there.
+export const PRE_RUN_HOOK_MAX_OUTPUT_BYTES = 4 * 1024
+// A hook pinned on an Entry travels in its DynamoDB row, beside the compose
+// file, under the item's 400 KB cap.
+export const PRE_RUN_HOOK_MAX_PINNED_BYTES = 64 * 1024
+// How much of a failed hook's stderr its error repeats.
+export const PRE_RUN_HOOK_STDERR_TAIL_LINES = 20
+
 export const CONFIG_FILE = "afk.config.json"
 export const ENV_FILE = ".afk.env"
 export const COMPOSE_FILE = "afk.compose.yml"

@@ -1,12 +1,18 @@
 import { describe, it, expect } from "bun:test"
+import { randomBytes } from "node:crypto"
 import { Either } from "effect"
 import type { AfkConfig } from "../../schema/Config.ts"
 import type { StartInput } from "../../services/backend/Compute.ts"
 import {
+  awsPreRunContext,
   ec2InstanceToRun,
+  finalizeAwsPlan,
+  pickSubnet,
   planAwsRun,
+  type AwsBackendPlan,
   type PlanAwsRunInput,
 } from "./AwsRunPlan.ts"
+import { UserError } from "../../infra/Errors.ts"
 import {
   TAG_BRANCH,
   TAG_MANAGED,
@@ -37,6 +43,7 @@ const baseInput = (
   latestGoldenId: "ami-0abc",
   composeContent: undefined,
   input: {
+    runId: "11111111-2222-3333-4444-555555555555",
     command: ["claude", "go"],
     envEntries: [],
     composeContent: undefined,
@@ -243,6 +250,86 @@ describe("planAwsRun", () => {
         "--table-name 'acme-runs'",
       )
     }
+  })
+})
+
+describe("finalizeAwsPlan and a pre-run hook's subnet", () => {
+  const placement = {
+    subnetIds: ["subnet-a", "subnet-b", "subnet-c"],
+    securityGroupId: "sg-runs",
+  }
+  const coreWith = (backendOverrides?: StartInput["backendOverrides"]) => {
+    const r = planAwsRun(baseInput({ startInput: { backendOverrides } }))
+    if (Either.isLeft(r)) throw r.left
+    return r.right
+  }
+  const subnetsOf = (r: ReturnType<typeof finalizeAwsPlan>) =>
+    Either.isRight(r)
+      ? (r.right.backendPlan as AwsBackendPlan).subnetIds
+      : undefined
+
+  it("keeps every subnet of the placement when nothing is pinned", () => {
+    expect(subnetsOf(finalizeAwsPlan(coreWith(), placement))).toEqual(
+      placement.subnetIds,
+    )
+  })
+
+  it("narrows the plan to the pinned subnet, so launch can only take it", () => {
+    const r = finalizeAwsPlan(coreWith({ subnetId: "subnet-b" }), placement)
+    expect(subnetsOf(r)).toEqual(["subnet-b"])
+    expect(Either.isRight(r) && r.right.backendPlan.securityGroupId).toBe(
+      "sg-runs",
+    )
+  })
+
+  it("refuses a pinned subnet the placement does not offer", () => {
+    const r = finalizeAwsPlan(coreWith({ subnetId: "subnet-z" }), placement)
+    expect(Either.isLeft(r) && r.left).toBeInstanceOf(UserError)
+  })
+
+  it("refuses a boot script over EC2's user-data limit, before any hook runs", () => {
+    // random bytes barely compress, so gzip cannot bring this under 16 KiB
+    const noise = randomBytes(16_000).toString("base64")
+    const r = planAwsRun(
+      baseInput({ startInput: { command: ["echo", noise] } }),
+    )
+    if (Either.isLeft(r)) throw r.left
+    const finalized = finalizeAwsPlan(r.right, placement)
+    expect(Either.isLeft(finalized) && finalized.left).toBeInstanceOf(UserError)
+    expect(Either.isLeft(finalized) && finalized.left.message).toContain(
+      "boot payload too large",
+    )
+  })
+})
+
+describe("awsPreRunContext", () => {
+  it("tells the hook where the Run goes, and pins the Run there", () => {
+    expect(
+      awsPreRunContext({
+        region: "eu-west-3",
+        accountId: "037316130667",
+        subnetId: "subnet-b",
+        securityGroupId: "sg-runs",
+      }),
+    ).toEqual({
+      env: {
+        AFK_AWS_REGION: "eu-west-3",
+        AFK_AWS_ACCOUNT_ID: "037316130667",
+        AFK_AWS_SUBNET_ID: "subnet-b",
+        AFK_AWS_SECURITY_GROUP_ID: "sg-runs",
+      },
+      backendOverrides: { subnetId: "subnet-b" },
+    })
+  })
+})
+
+describe("pickSubnet", () => {
+  it("maps the draw onto the subnets, the last one included", () => {
+    const subnets = ["subnet-a", "subnet-b", "subnet-c"]
+    expect(pickSubnet(subnets, 0)).toBe("subnet-a")
+    expect(pickSubnet(subnets, 0.5)).toBe("subnet-b")
+    expect(pickSubnet(subnets, 0.999)).toBe("subnet-c")
+    expect(pickSubnet(["subnet-only"], 0.7)).toBe("subnet-only")
   })
 })
 

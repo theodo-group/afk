@@ -4,6 +4,7 @@ import { RunService } from "../services/RunService.ts"
 import { Output } from "../infra/Output.ts"
 import { UserError } from "../infra/Errors.ts"
 import { resolveRetainFlags, retainOptions } from "./retainOptions.ts"
+import { noPreRunHook, preRunHookLine } from "./preRunHookOptions.ts"
 import {
   DEFAULT_SESSION_TIMEOUT_HOURS,
   SESSION_KEEPALIVE_COMMAND,
@@ -42,8 +43,26 @@ const { retain, noRetain } = retainOptions(
  */
 export const session = Command.make(
   "session",
-  { ref, instanceType, spot, timeout, detach, retain, noRetain },
-  ({ ref, instanceType, spot, timeout, detach, retain, noRetain }) =>
+  {
+    ref,
+    instanceType,
+    spot,
+    timeout,
+    detach,
+    retain,
+    noRetain,
+    noPreRunHook,
+  },
+  ({
+    ref,
+    instanceType,
+    spot,
+    timeout,
+    detach,
+    retain,
+    noRetain,
+    noPreRunHook,
+  }) =>
     Effect.gen(function* () {
       const runs = yield* RunService
       const out = yield* Output
@@ -66,6 +85,7 @@ export const session = Command.make(
             : DEFAULT_SESSION_TIMEOUT_HOURS,
         retain: yield* resolveRetainFlags({ retain, noRetain }),
         backendOverrides,
+        skipPreRunHook: noPreRunHook,
       })
 
       yield* out.emit({
@@ -78,6 +98,7 @@ export const session = Command.make(
               `  resource     ${started.resourceId}`,
               `  image        ${started.image}`,
               `  branch       ${started.branch}`,
+              preRunHookLine(started.preRunHook),
               detach ? `\nAttach with: afk attach ${started.runId}` : ``,
               `End it with: afk kill ${started.runId}`,
             ]

@@ -1,5 +1,4 @@
 import { Effect, Layer } from "effect"
-import { randomUUID } from "node:crypto"
 import { resolve } from "node:path"
 import { Ec2 } from "../../adapters/aws/Ec2.ts"
 import { resolveAfkNetworkPlacement } from "./AwsNetworkPlacement.ts"
@@ -29,8 +28,10 @@ import {
 } from "../../constants.ts"
 import {
   type AwsBackendPlan,
+  awsPreRunContext,
   ec2InstanceToRun,
   finalizeAwsPlan,
+  pickSubnet,
   planAwsRun,
   toRunStarted,
 } from "./AwsRunPlan.ts"
@@ -136,7 +137,7 @@ export const AwsComputeLive = Layer.effect(
           latestGoldenId: latestGolden.id,
           composeContent,
           input,
-          runId: randomUUID(),
+          runId: input.runId,
           startedAt: new Date().toISOString(),
         })
         yield* Effect.forEach(core.warnings, (w) => Effect.logWarning(w))
@@ -151,7 +152,26 @@ export const AwsComputeLive = Layer.effect(
           subnetIds: config.aws?.subnetIds,
           securityGroupId: config.aws?.securityGroupId,
         })
-        return finalizeAwsPlan(core, placement)
+        return yield* finalizeAwsPlan(core, placement)
+      })
+
+    // The same placement `prepare` resolves, narrowed to the one subnet the
+    // Run will take; `prepare` then honours it through the override.
+    const preRunContext = () =>
+      Effect.gen(function* () {
+        const { config } = yield* cfg.load
+        const region = config.aws?.region ?? DEFAULT_REGION
+        const identity = yield* sts.callerIdentity
+        const placement = yield* resolveAfkNetworkPlacement(ec2, region, {
+          subnetIds: config.aws?.subnetIds,
+          securityGroupId: config.aws?.securityGroupId,
+        })
+        return awsPreRunContext({
+          region,
+          accountId: identity.Account,
+          subnetId: pickSubnet(placement.subnetIds, Math.random()),
+          securityGroupId: placement.securityGroupId,
+        })
       })
 
     const launch = (plan: PreparedRun) =>
@@ -163,8 +183,7 @@ export const AwsComputeLive = Layer.effect(
           region: aws.region,
           imageId: aws.amiId,
           instanceType: aws.instanceType,
-          subnetId:
-            aws.subnetIds[Math.floor(Math.random() * aws.subnetIds.length)]!,
+          subnetId: pickSubnet(aws.subnetIds, Math.random()),
           securityGroupIds: [aws.securityGroupId],
           iamInstanceProfileName,
           userData: aws.userData,
@@ -321,6 +340,7 @@ export const AwsComputeLive = Layer.effect(
     return Compute.of({
       backendName: "aws",
       prepare,
+      preRunContext,
       launch,
       listMine,
       listAll,

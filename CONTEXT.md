@@ -118,6 +118,18 @@ Distinct from **logs**: logs are the per-service stdout/stderr stream tailed liv
 
 The single collection point — the Run command's graceful exit — also bounds what is captured, on every [[backend]]: a Session Artifact is the artifact of *the Run's own execution*, not of any later [[attach]] session. Running a fresh agent inside an `afk attach` shell and then exiting happens outside that one collection moment, so it is never captured. Attach is for observing and intervening on a Run; reconstructing an attach session is outside the Session Artifact's scope.
 
+## Pre-run Hook
+
+A project's own executable that afk runs once per [[run]], just before it launches the Run's compute primitive, so the project can set up something the Run needs and afk knows nothing about — the motivating case being a second VM the agent talks to — and hand the Run its coordinates. Declared as `hooks.preRun` in `afk.config.json`; opt-in, and skipped for one Run with `--no-pre-run-hook`.
+
+It runs on the machine that launches the Run — the developer's laptop for `afk run` and `afk session`, the [[scheduler|Scheduler]] for a scheduled Run — never on the Run's compute primitive, and with that machine's credentials: on the Scheduler that is the Scheduler's own role, to which the project grants whatever its hook needs. It runs after afk has resolved the [[run-plan|Run Plan]], so a Run afk would refuse never runs it, and under the id the Run will carry. It is told the Run's id, repo, ref and timeout, and on a Backend that can say so in advance, where the Run will land — on AWS, its subnet, which the Run is then held to. What it prints as `KEY=value` on stdout joins the Run's environment. A scheduled Run runs the copy pinned on its [[entry|Entry]] at submit, for the same reason the Entry pins the compose file: the Scheduler has no checkout.
+
+**afk does not track what a hook creates.** It never lists, prices or deletes it: `afk ls` does not show it, `afk kill` does not reach it, and the cost is the project's. A failed hook launches nothing; a launch that fails after the hook succeeded is reported, and afk still deletes nothing. Cleaning up is the project's job, keyed on the Run's compute primitive — its tags and its end-of-life events, which afk keeps as a fixed contract (see the Backend docs).
+
+**There is no post-run hook**, deliberately. The end of a Run has no reliable place to run project code: the laptop that launched it may be closed by then, the Run's own VM must not hold rights to delete cloud resources (the agent shares its host, Docker socket included), and afk's own infrastructure does not run project code. A Run's end is observable from outside instead, and that is where a project's clean-up belongs.
+
+Not to be confused with what runs inside a Run — the CLI-owned entrypoint, the developer's command: a Pre-run Hook runs before the Run exists, and outside it.
+
 ## Schedule
 
 A developer-authored declaration of [[run|Runs]] to launch unattended, and of what each one waits for. A Schedule is a YAML file, named by its `schedule:` id, holding a list of [[entry|Entries]]. It is submitted with `afk schedule submit`, which validates it, builds the environment once, and persists it; from then on it is the [[scheduler|Scheduler]]'s standing instruction, revisable only by re-submitting.

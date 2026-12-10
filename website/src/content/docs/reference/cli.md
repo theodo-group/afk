@@ -52,6 +52,8 @@ afk run <command…>                             # launch a Run
                                                #     `afk attach` can resume it for post-mortem inspection; implies
                                                #     --on-demand (Spot can't retain), reclaimed after the retention period
   --follow / -f                                #   stream logs until the Run ends (default: launch and exit)
+  --dry-run                                    #   print the resolved Run Plan and exit; never runs the pre-run hook
+  --no-pre-run-hook                            #   launch without running `hooks.preRun` (see Configuration)
 afk session                                    # launch an Interactive Run: a box with no command that you attach into
   --ref <branch|sha|tag>                       #   same source-clone as `afk run`
   --instance-type <type>                       #   AWS/GCP machine size
@@ -59,6 +61,7 @@ afk session                                    # launch an Interactive Run: a bo
   --timeout <hours>                            #   wall-clock cap before reclaim (default 24h)
   --retain                                     #   keep the box (stopped) past its timeout so you can `afk attach` later
   --detach / -d                                #   launch without attaching (default: auto-attach once RUNNING)
+  --no-pre-run-hook                            #   launch without running `hooks.preRun`
 afk ls [--all] [--status <s>]                  # list Runs (yours by default; --all = team-wide if permitted)
 afk history [--since <duration>] [--branch <b>]
                                                # archived Runs from the active Backend's history store

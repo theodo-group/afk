@@ -1,5 +1,4 @@
 import { Effect, Layer } from "effect"
-import { randomUUID } from "node:crypto"
 import { resolve } from "node:path"
 import { ConfigService } from "../../services/ConfigService.ts"
 import { Subprocess } from "../../infra/Subprocess.ts"
@@ -108,7 +107,7 @@ export const CloudflareComputeLive = Layer.effect(
           principalId,
           composeContent: composeRaw,
           input,
-          runId: randomUUID(),
+          runId: input.runId,
           startedAt: new Date().toISOString(),
         })
         for (const w of core.warnings) yield* out.print(`warning: ${w}`)

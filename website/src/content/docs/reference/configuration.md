@@ -11,6 +11,7 @@ description: The afk.config.json schema, the .afk.env file, and how secrets are 
   "gitUrl": "https://github.com/you/your-repo.git",
   "mainService": "agent",
   "sessionArtifacts": ["/root/.claude/projects/**/*.jsonl"],
+  "hooks": { "preRun": "scripts/afk/pre-run.sh" },
   "defaultInstanceType": "t3.medium",
   "allowedInstanceTypes": [
     "t3.medium", "t3.large", "t3.xlarge",
@@ -44,7 +45,8 @@ description: The afk.config.json schema, the .afk.env file, and how secrets are 
 
 `backend` and `gitUrl` are required (`backend` is one of `aws`, `gcp`, `azure`,
 `cloudflare`, `local`). `mainService` defaults to `agent`. `sessionArtifacts` is
-optional — see [Session Artifacts](#session-artifacts) below.
+optional — see [Session Artifacts](#session-artifacts) below. So is
+`hooks.preRun` — see [Pre-run hook](#pre-run-hook).
 
 Only the block matching the active `backend` is consulted — `aws:`, `gcp:`,
 `azure:`, `cloudflare:`, and `local:` may coexist, and `afk init --provider <other>` re-runs
@@ -101,6 +103,56 @@ mechanics are the same on every Backend:
 Where the blob lands between exit and retrieval is Backend-specific — S3 on AWS,
 GCS on GCP, Blob storage on Azure, R2 (via the launcher Worker) on Cloudflare, `~/.afk/runs/<id>/` on
 Local; each backend page documents its transport and expiry.
+
+## Pre-run hook
+
+`hooks.preRun` names an executable, relative to the project root, that afk runs
+once per Run, just before it launches the Run's compute primitive — in
+`afk run`, in `afk session`, and in the Scheduler's tick. It is how a project
+sets up something its Run needs that afk knows nothing about (a second VM, a
+database branch) and hands the Run its coordinates. Absent, afk behaves exactly
+as without it.
+
+- **Where it runs.** On the machine that launches the Run, with its
+  environment and credentials: in place, from the project root, on a laptop;
+  on the Scheduler, the copy `afk schedule submit` pinned on the Entry, from a
+  temporary directory. A hook meant for scheduled Runs must therefore be one
+  self-contained file (at most 64 KiB). It must finish within **120 seconds**
+  — afk stops it then (SIGTERM, then SIGKILL 5 s later, to its whole process
+  group) — so it must not wait for anything slow, such as a VM's boot.
+- **When.** After afk has resolved the Run Plan, so a Run afk would refuse
+  (an instance type not allowed, a bad compose file) never runs it; before the
+  launch. `afk run --dry-run` does not run it, and says it would.
+  `--no-pre-run-hook` skips it for one Run.
+- **What it is told**, on top of the caller's own environment:
+
+  | Variable | Value |
+  |---|---|
+  | `AFK_RUN_ID` | The Run's id. |
+  | `AFK_REPO` | The project's repo name, as afk tags the Run with it. |
+  | `AFK_BACKEND` | `aws`, `gcp`, `azure`, `cloudflare` or `local`. |
+  | `AFK_BRANCH`, `AFK_SHA` | The Run's branch and commit. |
+  | `AFK_TIMEOUT_HOURS` | The Run's resolved timeout, in hours. |
+  | `AFK_SCHEDULED` | `1` when the Scheduler launches the Run; absent otherwise. |
+
+  A Backend may add its own: the [AWS Backend](/afk/backends/aws/#pre-run-hook)
+  gives the Run's region, account, subnet and security group.
+- **What it gives back.** `KEY=value` lines on stdout join the Run's
+  environment as plain variables. Blank lines and `#` comments are skipped; the
+  value is the rest of the line, as is — no quotes removed, nothing expanded.
+  afk refuses the lot, and launches nothing, if a line is not in that form, a
+  key starts with `AFK_`, a key appears twice or is already in `.afk.env`, or
+  stdout is over 4 KiB. Logs go to stderr, which afk passes through. Never print
+  a secret on stdout: the values end up in the Run's boot script.
+- **Failure.** A hook that exits non-zero or runs past its 120 seconds
+  launches nothing; the error ends with the last lines of its stderr. A launch
+  that fails after the hook succeeded prints a warning naming the Run id. In
+  both cases afk deletes nothing: a hook that fails half-way should undo its
+  own work, and the project's own clean-up covers the rest.
+
+afk never lists, prices or deletes what a hook creates, and there is no
+post-run hook — see the [glossary](/afk/concepts/glossary/#pre-run-hook) for
+why, and the Backend pages for what a project can rely on to clean up.
 
 ## `.afk.env` (gitignored)
 

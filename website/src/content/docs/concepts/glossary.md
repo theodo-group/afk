@@ -1,6 +1,6 @@
 ---
 title: Glossary
-description: The canonical vocabulary used throughout AFK — Run, Interactive Run, Run Plan, Retention, Spot, Backend, Owner, the Contracts, Golden Image, Ref, and Session Artifact.
+description: The canonical vocabulary used throughout AFK — Run, Interactive Run, Run Plan, Retention, Spot, Backend, Owner, the Contracts, Golden Image, Ref, Session Artifact, and Pre-run Hook.
 ---
 
 The canonical terms used throughout AFK. This is the source of truth for the
@@ -260,3 +260,33 @@ graceful exit — also bounds what is captured, on every Backend: a Session
 Artifact is the artifact of _the Run's own execution_, not of any later attach
 session. Running a fresh agent inside an `afk attach` shell and then exiting
 happens outside that one collection moment, so it is never captured.
+
+## Pre-run Hook
+
+A project's own executable that afk runs once per [Run](#run), just before it
+launches the Run's compute primitive, so the project can set up something the
+Run needs and afk knows nothing about — the motivating case being a second VM
+the agent talks to — and hand the Run its coordinates. Declared as
+`hooks.preRun` in `afk.config.json` (see
+[Configuration](/afk/reference/configuration/#pre-run-hook)); opt-in, and skipped
+for one Run with `--no-pre-run-hook`.
+
+It runs on the machine that launches the Run — the developer's laptop for
+`afk run` and `afk session`, the Scheduler for a scheduled Run — never on the
+Run's compute primitive, and with that machine's credentials. It runs after afk
+has resolved the [Run Plan](#run-plan), so a Run afk would refuse never runs it,
+and under the id the Run will carry. What it prints as `KEY=value` on stdout
+joins the Run's environment.
+
+**afk does not track what a hook creates.** It never lists, prices or deletes
+it: `afk ls` does not show it, `afk kill` does not reach it, and the cost is the
+project's. Cleaning up is the project's job, keyed on the Run's compute
+primitive — its tags and end-of-life events, which afk keeps as a fixed contract
+(see the [AWS Backend](/afk/backends/aws/#pre-run-hook)).
+
+**There is no post-run hook**, deliberately. The end of a Run has no reliable
+place to run project code: the laptop that launched it may be closed by then,
+the Run's own VM must not hold rights to delete cloud resources (the agent shares
+its host, Docker socket included), and afk's own infrastructure does not run
+project code. A Run's end is observable from outside instead, and that is where
+a project's clean-up belongs.

@@ -63,6 +63,18 @@ export const USER_DATA_MAX_BASE64_BYTES = 16384
 export const encodeUserData = (script: string): string =>
   gzipSync(Buffer.from(script, "utf8")).toString("base64")
 
+/**
+ * Why a boot script cannot travel as user-data, or `undefined` when it fits.
+ * Pure, so a Run's plan can refuse it before anything — a pre-run hook
+ * included — has run, rather than at the launch itself.
+ */
+export const userDataOverLimit = (script: string): string | undefined => {
+  const encoded = encodeUserData(script)
+  return encoded.length > USER_DATA_MAX_BASE64_BYTES
+    ? `boot payload too large: ${encoded.length} base64 bytes (gzipped from ${script.length}), over EC2's ${USER_DATA_MAX_BASE64_BYTES}-byte user-data limit.`
+    : undefined
+}
+
 const renderEnvFileWrites = (
   env: ReadonlyArray<{ name: string; value: string }>,
 ): string => {

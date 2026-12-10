@@ -22,6 +22,12 @@ import type { Run } from "../../schema/Run.ts"
  * are dispatched per-backend by the CLI layer.
  */
 export interface StartInput {
+  /**
+   * Minted by the orchestrator, not the Backend: a [[pre-run-hook|Pre-run
+   * Hook]] runs before `prepare` and must already know the id the Run will
+   * carry, so `prepare` is handed it rather than inventing one.
+   */
+  readonly runId: string
   readonly command: ReadonlyArray<string>
   /**
    * The [[submitter]] when it is not the caller — the Scheduler passes the
@@ -124,6 +130,20 @@ export interface PreparedRun {
   readonly backendPlan: Record<string, unknown>
 }
 
+/**
+ * What a Backend tells a [[pre-run-hook|Pre-run Hook]] about where the Run will
+ * go, decided before the hook runs and then held to.
+ */
+export interface PreRunContext {
+  /** Backend-specific variables for the hook (`AFK_AWS_*` on AWS). */
+  readonly env: Readonly<Record<string, string>>
+  /**
+   * Merged into `StartInput.backendOverrides` for this Run, so `prepare`
+   * launches where the hook was told it would — on AWS, the subnet.
+   */
+  readonly backendOverrides: Readonly<Record<string, string>>
+}
+
 export interface AttachOptions {
   readonly service?: string
   readonly host?: boolean
@@ -162,6 +182,23 @@ export class Compute extends Context.Tag("Compute")<
       | UserError
       | DockerError
       | GitError
+      | ConfigError
+    >
+
+    /**
+     * Where a Run with this id will launch, for its pre-run hook. Optional: a
+     * Backend without it gives the hook only the generic variables. Called
+     * only when a hook will run, so a Run without one costs nothing extra.
+     */
+    readonly preRunContext?: (input: {
+      readonly runId: string
+    }) => Effect.Effect<
+      PreRunContext,
+      | AwsError
+      | CloudflareError
+      | GcpError
+      | AzureError
+      | UserError
       | ConfigError
     >
 

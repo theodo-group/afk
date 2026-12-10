@@ -1,13 +1,24 @@
-import { Context, Effect, Fiber, Layer } from "effect"
+import { Context, Effect, Fiber, Layer, Logger, LogLevel } from "effect"
+import { randomUUID } from "node:crypto"
 import {
   Compute,
   type AttachOptions,
   type PreparedRun,
+  type PreRunContext,
   type RunStarted,
+  type StartInput,
 } from "./backend/Compute.ts"
 import { LogStore } from "./backend/LogStore.ts"
-import { BuildService } from "./BuildService.ts"
-import { ConfigService } from "./ConfigService.ts"
+import { BuildService, type BuildOutput } from "./BuildService.ts"
+import { ConfigService, type ResolvedConfig } from "./ConfigService.ts"
+import {
+  PreRunHook,
+  hookEnv,
+  parseHookOutput,
+  selectPreRunHook,
+  type PinnedPreRunHook,
+  type PreRunHookSource,
+} from "./PreRunHook.ts"
 import type { EnvEntry } from "../schema/Config.ts"
 import type { Run, RunStatus } from "../schema/Run.ts"
 import {
@@ -18,26 +29,33 @@ import {
   ConfigError,
   DockerError,
   GitError,
+  HookError,
   UserError,
 } from "../infra/Errors.ts"
 import { DEFAULT_REGION } from "../constants.ts"
+
+/**
+ * What `afk schedule submit` fixes on an Entry besides its image, read from the
+ * submitter's checkout. The parts travel together: a Run given one without
+ * the others would mix the submitter's environment with the launcher's.
+ */
+export interface PinnedEnvironment {
+  readonly envEntries: ReadonlyArray<EnvEntry>
+  /** `afk.compose.yml` as submitted; undefined when the project had none. */
+  readonly composeContent: string | undefined
+  /**
+   * The project's pre-run hook as submitted; undefined when it had none.
+   * Required, like `composeContent`, so a caller that pins has to say: the
+   * launching machine's own `hooks.preRun` never stands in for it.
+   */
+  readonly preRunHook: PinnedPreRunHook | undefined
+}
 
 /**
  * Public input to RunService — the subset of fields a CLI command resolves
  * from flags + config. Image-build details (image URI, sha, branch) are
  * filled in by RunService itself before calling Compute.
  */
-/**
- * What `afk schedule submit` fixes on an Entry besides its image, read from the
- * submitter's checkout. Both halves travel together: a Run given one without
- * the other would mix the submitter's environment with the launcher's.
- */
-export interface PinnedEnvironment {
-  readonly envEntries: ReadonlyArray<EnvEntry>
-  /** `afk.compose.yml` as submitted; undefined when the project had none. */
-  readonly composeContent: string | undefined
-}
-
 export interface RunRequest {
   readonly command: ReadonlyArray<string>
   readonly ref?: string
@@ -63,7 +81,25 @@ export interface RunRequest {
    *  Absent ⇒ the project's `retain` setting in afk.config.json. */
   readonly retain?: boolean
   readonly backendOverrides?: Record<string, string | boolean | number>
+  /** Launch without the project's pre-run hook (`--no-pre-run-hook`). */
+  readonly skipPreRunHook?: boolean
 }
+
+/**
+ * What a pre-run hook gave a Run, for the launch report. Names only: a hook's
+ * values are the project's business, and some identify its resources.
+ */
+export interface PreRunHookReport {
+  readonly path: string
+  readonly addedEnv: ReadonlyArray<string>
+}
+
+/** A launched Run, plus what its pre-run hook added when one ran. */
+export type LaunchedRun = RunStarted & {
+  readonly preRunHook?: PreRunHookReport
+}
+
+const NO_CONTEXT: PreRunContext = { env: {}, backendOverrides: {} }
 
 /**
  * Run lifecycle, abstracted across Backends.
@@ -104,20 +140,35 @@ export class RunService extends Context.Tag("RunService")<
       | UserError
       | ConfigError
     >
+    /**
+     * Prepare and launch a Run, running the project's pre-run hook in between
+     * when it has one: Backend context, a validating `prepare` (so a Run afk
+     * would refuse never runs the hook), the hook, `prepare` again with its
+     * outputs, launch — all under one Run id.
+     */
     readonly start: (
       input: RunRequest,
     ) => Effect.Effect<
-      RunStarted,
+      LaunchedRun,
       | AwsError
       | CloudflareError
       | GcpError
       | AzureError
       | AzureError
       | UserError
+      | HookError
       | DockerError
       | GitError
       | ConfigError
     >
+    /**
+     * The pre-run hook `start` would run for this request, by path, once
+     * checked that it can run; undefined when none would. `prepare` never runs
+     * a hook, so `--dry-run` reports it from here.
+     */
+    readonly preRunHookFor: (
+      input: RunRequest,
+    ) => Effect.Effect<string | undefined, UserError | ConfigError>
     readonly listMine: (
       ownerUserId: string,
     ) => Effect.Effect<
@@ -207,6 +258,7 @@ export const RunServiceLive = Layer.effect(
     const build = yield* BuildService
     const cfg = yield* ConfigService
     const logs = yield* LogStore
+    const hooks = yield* PreRunHook
 
     const isTerminal = (s: RunStatus): boolean =>
       s === "STOPPING" || s === "STOPPED"
@@ -272,40 +324,182 @@ export const RunServiceLive = Layer.effect(
         yield* Fiber.interrupt(tail)
       })
 
+    const imageFor = (input: RunRequest, resolved: ResolvedConfig) =>
+      input.image !== undefined
+        ? build.adoptImage({ image: input.image, ref: input.ref })
+        : build.build({
+            region: resolved.config.aws?.region ?? DEFAULT_REGION,
+            ref: input.ref,
+          })
+
+    const startInputFor = (
+      input: RunRequest,
+      resolved: ResolvedConfig,
+      built: BuildOutput,
+      runId: string,
+    ): StartInput => ({
+      runId,
+      command: input.command,
+      ref: input.ref,
+      timeoutHours: input.timeoutHours,
+      // The one fallback to this machine's environment, kept here rather
+      // than in each Backend: four of them would be four chances to
+      // silently hand a scheduled Run the launcher's credentials, or the
+      // launcher's stack.
+      envEntries: input.pinned?.envEntries ?? resolved.envEntries,
+      composeContent:
+        input.pinned !== undefined
+          ? input.pinned.composeContent
+          : resolved.composeContent,
+      ...(input.submittedBy !== undefined
+        ? { submittedBy: input.submittedBy }
+        : {}),
+      retain: input.retain ?? resolved.config.retain,
+      backendOverrides: input.backendOverrides,
+      built,
+    })
+
+    const hookFor = (
+      input: RunRequest,
+      resolved: ResolvedConfig,
+    ): PreRunHookSource | undefined =>
+      selectPreRunHook({
+        pinned: input.pinned,
+        configured: resolved.config.hooks?.preRun,
+        projectRoot: resolved.projectRoot,
+        skip: input.skipPreRunHook === true,
+      })
+
     const prepare = (input: RunRequest) =>
       Effect.gen(function* () {
-        const { config, envEntries, composeContent } = yield* cfg.load
-        const region = config.aws?.region ?? DEFAULT_REGION
-        const built = yield* input.image !== undefined
-          ? build.adoptImage({ image: input.image, ref: input.ref })
-          : build.build({ region, ref: input.ref })
-        return yield* compute.prepare({
-          command: input.command,
-          ref: input.ref,
-          timeoutHours: input.timeoutHours,
-          // The one fallback to this machine's environment, kept here rather
-          // than in each Backend: four of them would be four chances to
-          // silently hand a scheduled Run the launcher's credentials, or the
-          // launcher's stack.
-          ...(input.pinned ?? { envEntries, composeContent }),
-          ...(input.submittedBy !== undefined
-            ? { submittedBy: input.submittedBy }
-            : {}),
-          retain: input.retain ?? config.retain,
-          backendOverrides: input.backendOverrides,
-          built,
+        const resolved = yield* cfg.load
+        const built = yield* imageFor(input, resolved)
+        return yield* compute.prepare(
+          startInputFor(input, resolved, built, randomUUID()),
+        )
+      })
+
+    const startWithHook = (
+      hook: PreRunHookSource,
+      base: StartInput,
+      scheduled: boolean,
+    ) =>
+      Effect.gen(function* () {
+        const context = compute.preRunContext
+          ? yield* compute.preRunContext({ runId: base.runId })
+          : NO_CONTEXT
+        const placed: StartInput = {
+          ...base,
+          backendOverrides: {
+            ...base.backendOverrides,
+            ...context.backendOverrides,
+          },
+        }
+        // Validation only: a Run afk would refuse must not get as far as the
+        // hook, which may already be spending money. Its logged warnings
+        // wait for the real `prepare` below, so they print once; Cloudflare
+        // prints its own through Output, so there they still show twice.
+        const validated = yield* compute
+          .prepare(placed)
+          .pipe(Logger.withMinimumLogLevel(LogLevel.Error))
+
+        yield* Effect.sync(() =>
+          process.stderr.write(
+            `running pre-run hook ${hook.path} for Run ${base.runId}…\n`,
+          ),
+        )
+        const stdout = yield* hooks.run({
+          hook,
+          env: hookEnv({
+            runId: base.runId,
+            repo: validated.repoName,
+            backend: compute.backendName,
+            // what the Run checks out: with --ref, not this checkout's branch
+            branch: placed.ref ?? validated.branch,
+            sha: validated.sha,
+            timeoutHours: validated.timeoutHours,
+            scheduled,
+            backendEnv: context.env,
+          }),
         })
+
+        // From here the hook has run and may have created things afk will
+        // never know about, so a failure must say whose they are.
+        return yield* Effect.gen(function* () {
+          const outputs = yield* parseHookOutput(
+            hook.path,
+            stdout,
+            placed.envEntries.map((e) => e.name),
+          )
+          const plan = yield* compute.prepare({
+            ...placed,
+            envEntries: [
+              ...placed.envEntries,
+              ...outputs.map((o) => ({ kind: "plain" as const, ...o })),
+            ],
+          })
+          const started = yield* compute.launch(plan)
+          return {
+            ...started,
+            preRunHook: {
+              path: hook.path,
+              addedEnv: outputs.map((o) => o.name),
+            },
+          }
+        }).pipe(
+          Effect.tapError(() =>
+            Effect.logWarning(
+              `pre-run hook ${hook.path} ran for Run ${base.runId}, but the Run did not launch. ` +
+                "afk deletes nothing a hook created: the project's own clean-up has to reclaim it.",
+            ),
+          ),
+        )
+      })
+
+    const start = (
+      input: RunRequest,
+    ): Effect.Effect<
+      LaunchedRun,
+      | AwsError
+      | CloudflareError
+      | GcpError
+      | AzureError
+      | UserError
+      | HookError
+      | DockerError
+      | GitError
+      | ConfigError
+    > =>
+      Effect.gen(function* () {
+        const resolved = yield* cfg.load
+        const hook = hookFor(input, resolved)
+        // Ahead of the build: a hook that cannot run is a cheap refusal.
+        if (hook !== undefined) yield* hooks.check(hook)
+        const built = yield* imageFor(input, resolved)
+        const base = startInputFor(input, resolved, built, randomUUID())
+        if (hook === undefined) {
+          const plan = yield* compute.prepare(base)
+          return yield* compute.launch(plan)
+        }
+        // Only the Scheduler pins an environment, so a pinned Run is a
+        // scheduled one.
+        return yield* startWithHook(hook, base, input.pinned !== undefined)
+      })
+
+    const preRunHookFor = (input: RunRequest) =>
+      Effect.gen(function* () {
+        const hook = hookFor(input, yield* cfg.load)
+        if (hook === undefined) return undefined
+        yield* hooks.check(hook)
+        return hook.path
       })
 
     return RunService.of({
       backendName: compute.backendName,
       prepare,
       launch: compute.launch,
-      start: (input) =>
-        Effect.gen(function* () {
-          const plan = yield* prepare(input)
-          return yield* compute.launch(plan)
-        }),
+      start,
+      preRunHookFor,
       listMine: compute.listMine,
       listAll: compute.listAll,
       findByRunId: compute.findByRunId,

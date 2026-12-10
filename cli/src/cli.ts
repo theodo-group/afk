@@ -44,6 +44,7 @@ import { ConfigServiceLive } from "./services/ConfigService.ts"
 import { BuildServiceLive } from "./services/BuildService.ts"
 import { HistoryServiceLive } from "./services/HistoryService.ts"
 import { RunServiceLive } from "./services/RunService.ts"
+import { PreRunHookLive } from "./services/PreRunHook.ts"
 import { ScheduleServiceLive } from "./services/ScheduleService.ts"
 import { SchedulerLive } from "./services/Scheduler.ts"
 import { BootstrapServiceLive } from "./services/BootstrapService.ts"
@@ -170,7 +171,9 @@ const backendLayer =
         : backendName === "azure"
           ? AzureBackendLive.pipe(Layer.provideMerge(configLayer))
           : AwsBackendLive.pipe(Layer.provideMerge(configLayer))
-const buildLayer = BuildServiceLive.pipe(Layer.provideMerge(backendLayer))
+const buildLayer = Layer.mergeAll(BuildServiceLive, PreRunHookLive).pipe(
+  Layer.provideMerge(backendLayer),
+)
 const runLayer = RunServiceLive.pipe(Layer.provideMerge(buildLayer))
 const historyLayer = HistoryServiceLive.pipe(Layer.provideMerge(runLayer))
 // The Scheduler sits above RunService (it launches Runs) and HistoryService

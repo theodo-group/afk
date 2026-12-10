@@ -4,12 +4,13 @@ import type { AfkConfig, EnvEntry } from "../../schema/Config.ts"
 import type { Run, RunStatus } from "../../schema/Run.ts"
 import type {
   PreparedRun,
+  PreRunContext,
   RunStarted,
   StartInput,
 } from "../../services/backend/Compute.ts"
 import { UserError } from "../../infra/Errors.ts"
 import { assembleRunPlan } from "../../services/RunPlan.ts"
-import { buildUserData } from "../../services/UserData.ts"
+import { buildUserData, userDataOverLimit } from "../../services/UserData.ts"
 import { collectionBases } from "../../services/SessionArtifact.ts"
 import { retainedUntilIso } from "../../services/retention.ts"
 import { anonymousOwnerWarning, resolveOwner } from "./OwnerId.ts"
@@ -149,6 +150,11 @@ export type AwsBackendPlan = {
   readonly retain: boolean
   /** What the instance's `shutdown -h` does: `stop` when retained, else `terminate`. */
   readonly shutdownBehavior: "stop" | "terminate"
+  /**
+   * The subnets `launch` picks from. One alone when a pre-run hook was told
+   * the Run's subnet: the hook may have put its own resources beside it, so
+   * nothing — a capacity retry in another AZ included — may move the Run.
+   */
   readonly subnetIds: ReadonlyArray<string>
   readonly securityGroupId: string
   readonly tags: ReadonlyArray<Ec2Tag>
@@ -180,6 +186,8 @@ export interface PlanAwsRunInput {
  */
 export interface AwsRunCore {
   readonly region: string
+  /** `backendOverrides.subnetId`: the subnet a pre-run hook was given. */
+  readonly pinnedSubnetId: string | undefined
   readonly warnings: ReadonlyArray<string>
   readonly preparedBase: Omit<PreparedRun, "backendPlan">
   readonly backendPlanBase: Omit<
@@ -313,6 +321,10 @@ export const planAwsRun = (
 
   return Either.right({
     region,
+    pinnedSubnetId:
+      typeof input.backendOverrides?.subnetId === "string"
+        ? input.backendOverrides.subnetId
+        : undefined,
     warnings: owner.anonymous
       ? [...assembled.warnings, anonymousOwnerWarning(identity.UserId)]
       : assembled.warnings,
@@ -351,21 +363,69 @@ export const planAwsRun = (
 }
 
 /** Attach the fetched network placement to a core, producing the final
- *  PreparedRun the shell returns. Pure. */
+ *  PreparedRun the shell returns — or a UserError when the core is pinned to a
+ *  subnet the placement does not offer, or its boot script cannot fit in
+ *  user-data. A plan that cannot launch is refused here, before a pre-run hook
+ *  has run, and as a UserError so the Scheduler does not retry it. Pure. */
 export const finalizeAwsPlan = (
   core: AwsRunCore,
   placement: {
     readonly subnetIds: ReadonlyArray<string>
     readonly securityGroupId: string
   },
-): PreparedRun => {
+): Either.Either<PreparedRun, UserError> => {
+  const pinned = core.pinnedSubnetId
+  if (pinned !== undefined && !placement.subnetIds.includes(pinned)) {
+    return Either.left(
+      new UserError({
+        message: `Subnet '${pinned}' is not one afk launches Runs into.`,
+        hint: `Pick one of: ${placement.subnetIds.join(", ")}`,
+      }),
+    )
+  }
+  const tooLarge = userDataOverLimit(core.backendPlanBase.userData)
+  if (tooLarge !== undefined) {
+    return Either.left(
+      new UserError({
+        message: tooLarge,
+        hint: "The Run's command, compose file and environment — a pre-run hook's outputs included — all travel in it: run a committed script instead of an inline command, or trim afk.compose.yml.",
+      }),
+    )
+  }
   const backendPlan: AwsBackendPlan = {
     ...core.backendPlanBase,
-    subnetIds: placement.subnetIds,
+    subnetIds: pinned !== undefined ? [pinned] : placement.subnetIds,
     securityGroupId: placement.securityGroupId,
   }
-  return { ...core.preparedBase, backendPlan }
+  return Either.right({ ...core.preparedBase, backendPlan })
 }
+
+/** One subnet out of a placement's, by a random draw in [0, 1) the shell
+ *  supplies. Pure. */
+export const pickSubnet = (
+  subnetIds: ReadonlyArray<string>,
+  draw: number,
+): string => subnetIds[Math.floor(draw * subnetIds.length)]!
+
+/**
+ * What a pre-run hook learns on AWS: where the Run VM will go, so a project
+ * can place its own resources beside it. The subnet comes back as an override
+ * too, which is what makes the Run land where the hook was told. Pure.
+ */
+export const awsPreRunContext = (where: {
+  readonly region: string
+  readonly accountId: string
+  readonly subnetId: string
+  readonly securityGroupId: string
+}): PreRunContext => ({
+  env: {
+    AFK_AWS_REGION: where.region,
+    AFK_AWS_ACCOUNT_ID: where.accountId,
+    AFK_AWS_SUBNET_ID: where.subnetId,
+    AFK_AWS_SECURITY_GROUP_ID: where.securityGroupId,
+  },
+  backendOverrides: { subnetId: where.subnetId },
+})
 
 /** The neutral RunStarted a launched instance maps to. Pure. */
 export const toRunStarted = (

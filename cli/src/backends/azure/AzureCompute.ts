@@ -1,5 +1,4 @@
 import { Effect, Either, Layer } from "effect"
-import { randomUUID } from "node:crypto"
 import { AzVm } from "../../adapters/azure/AzVm.ts"
 import { AzAuth } from "../../adapters/azure/AzAuth.ts"
 import { Subprocess } from "../../infra/Subprocess.ts"
@@ -93,7 +92,7 @@ export const AzureComputeLive = Layer.effect(
               latestGolden.backendDetails?.resourceId ?? latestGolden.id,
             composeContent: input.composeContent,
             input,
-            runId: randomUUID(),
+            runId: input.runId,
             startedAt: new Date().toISOString(),
             adminSshPublicKey: throwawayAdminPublicKey(),
           }),

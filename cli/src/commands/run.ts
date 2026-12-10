@@ -4,6 +4,7 @@ import { RunService } from "../services/RunService.ts"
 import { ConfigService } from "../services/ConfigService.ts"
 import { Output } from "../infra/Output.ts"
 import { resolveRetainFlags, retainOptions } from "./retainOptions.ts"
+import { noPreRunHook, preRunHookLine } from "./preRunHookOptions.ts"
 
 const ref = Options.text("ref").pipe(Options.optional)
 const image = Options.text("image").pipe(
@@ -55,6 +56,7 @@ export const run = Command.make(
     dryRun,
     retain,
     noRetain,
+    noPreRunHook,
     command,
   },
   ({
@@ -67,6 +69,7 @@ export const run = Command.make(
     dryRun,
     retain,
     noRetain,
+    noPreRunHook,
     command,
   }) =>
     Effect.gen(function* () {
@@ -86,12 +89,16 @@ export const run = Command.make(
         timeoutHours: timeout._tag === "Some" ? timeout.value : undefined,
         retain: yield* resolveRetainFlags({ retain, noRetain }),
         backendOverrides,
+        skipPreRunHook: noPreRunHook,
       }
 
       if (dryRun) {
+        // Ahead of the build: a hook that cannot run is a cheap refusal.
+        const hook = yield* runs.preRunHookFor(planInput)
         const plan = yield* runs.prepare(planInput)
         yield* out.emit({
-          data: plan,
+          data:
+            hook !== undefined ? { ...plan, preRunHook: { path: hook } } : plan,
           human: () =>
             out.print(
               [
@@ -106,6 +113,11 @@ export const run = Command.make(
                 `  env (plain)       ${plan.env.map((e) => e.name).join(", ") || "(none)"}`,
                 `  secrets           ${plan.secrets.map((s) => `${s.name}→${s.secretName}`).join(", ") || "(none)"}`,
                 `  log channel       ${plan.logChannel}`,
+                ...(hook !== undefined
+                  ? [
+                      `  pre-run hook      ${hook} (not run in --dry-run; its outputs are added to the environment at launch)`,
+                    ]
+                  : []),
                 `  backend plan      ${JSON.stringify(plan.backendPlan, null, 2)}`,
                 ``,
                 `Remove --dry-run to launch.`,
@@ -130,6 +142,7 @@ export const run = Command.make(
               `  sha          ${started.sha}`,
               `  compose      ${started.composeUsed ? "yes" : "no"}`,
               `  logs         ${started.logChannel}`,
+              preRunHookLine(started.preRunHook),
               ``,
               follow
                 ? `Streaming logs (Ctrl-C to stop following, the Run keeps going)…`
