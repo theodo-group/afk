@@ -15,5 +15,5 @@ npm install
 npm run build
 ```
 
-Output: `dist/index.js` (bundled, CommonJS, Node 20, AWS SDK marked external —
+Output: `dist/index.js` (bundled, CommonJS, Node 26, AWS SDK marked external —
 the Lambda runtime provides v3).
