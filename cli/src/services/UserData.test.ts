@@ -1,8 +1,14 @@
 import { describe, expect, it } from "bun:test"
+import { mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { gunzipSync } from "node:zlib"
+import { Effect } from "effect"
+import { makeSubprocessLive, Subprocess } from "../infra/Subprocess.ts"
 import {
   buildUserData,
   encodeUserData,
+  exportEnvFile,
   USER_DATA_MAX_BASE64_BYTES,
   type UserDataInput,
 } from "./UserData.ts"
@@ -118,6 +124,47 @@ describe("buildUserData — completion write", () => {
     expect(ud).toContain("dynamodb update-item")
     expect(ud.indexOf("dynamodb update-item")).toBeGreaterThan(
       ud.indexOf("--exit-code-from"),
+    )
+  })
+})
+
+describe("exportEnvFile", () => {
+  // what `docker run --env-file` would read: values as is, nothing expanded
+  const envFile = [
+    "SQL_CONN=Server=10.0.0.5;Port=1433",
+    "GREETING=hello  world",
+    "PRICE=$5 $(touch pwned) `id`",
+    "# a comment",
+    "",
+    "LAST=no trailing newline",
+  ].join("\n")
+
+  const exported = (shell: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "afk-env-"))
+    const file = join(dir, "run.env")
+    writeFileSync(file, envFile)
+    const script = [
+      "set -eu",
+      `cd '${dir}'`,
+      exportEnvFile(`'${file}'`),
+      'printf "%s|%s|%s|%s\\n" "$SQL_CONN" "$GREETING" "$PRICE" "$LAST"',
+      "[ ! -e pwned ]",
+    ].join("\n")
+    return Effect.runPromise(
+      Effect.flatMap(Subprocess, (sub) => sub.run(shell, ["-c", script])).pipe(
+        Effect.provide(makeSubprocessLive("table")),
+      ),
+    )
+  }
+
+  it.each([
+    "sh",
+    "bash",
+  ])("exports each value as is under %s", async (shell) => {
+    const r = await exported(shell)
+    expect(r.exitCode).toBe(0)
+    expect(r.stdout.trim()).toBe(
+      "Server=10.0.0.5;Port=1433|hello  world|$5 $(touch pwned) `id`|no trailing newline",
     )
   })
 })

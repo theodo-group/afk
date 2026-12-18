@@ -1,3 +1,5 @@
+import { exportEnvFile } from "../../services/UserData.ts"
+
 /**
  * PID 1 of a Cloudflare Run's Container instance, baked into the CF Golden Image
  * as its ENTRYPOINT.
@@ -222,10 +224,10 @@ if [ -n "\${AFK_IMAGE:-}" ]; then
   set +e
   if [ -n "\${AFK_COMPOSE_YML:-}" ]; then
     # Export the vars the compose file interpolates: \${AFK_COMMAND} and
-    # \${AFK_ENV_FILE} (the env_file: path), plus source the env for the rest.
+    # \${AFK_ENV_FILE} (the env_file: path), plus the env for the rest.
     export AFK_COMMAND
     export AFK_ENV_FILE="\$ENV_FILE"
-    set -a; . "\$ENV_FILE"; set +a
+    ${exportEnvFile('"$ENV_FILE"')}
     timeout "\$TIMEOUT" docker compose -f /etc/afk/compose.yml \\
       up --exit-code-from "\$MAIN_SVC" --abort-on-container-exit \\
       >>"\$LOG" 2>&1
