@@ -20,6 +20,6 @@ npm install
 npm run build
 ```
 
-Output: `dist/index.js` (bundled, CommonJS, Node 20, `@google-cloud/*` marked
+Output: `dist/index.js` (bundled, CommonJS, Node 26, `@google-cloud/*` marked
 external — installed by Cloud Build) and `dist/package.json` (runtime manifest;
 `main: index.js`, entry point export `sweeper`).
